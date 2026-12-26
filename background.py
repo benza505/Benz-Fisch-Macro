@@ -49,8 +49,6 @@ if getattr(sys, "frozen", False):
 else:
     APP_DIR = Path(__file__).resolve().parent
 CONFIG_FILE = DATA / "config.json"                    # the same file as in macro.py
-LOG_FILE = DATA / "background.log"
-LOG_MAX = 1_000_000
 ROOT = Path(os.environ.get("ProgramData") or r"C:\ProgramData") / "BenzMakro" / "background_fisch_en"
 OTHER = [ROOT.with_name(n) for n in ("background", "background_fisch")]     # sister programs: one second session per account
 PLACE = "16732694052"                                # Fisch
@@ -92,19 +90,6 @@ def build_id():
 def clean_env():
     """A child process must unpack itself again, not reuse this one's PyInstaller folder."""
     return {k: v for k, v in os.environ.items() if not k.upper().startswith(("_PYI_", "_MEIPASS"))}
-
-
-def log(msg):
-    """One [BACKGROUND] line in logs/background.log (bounded: one old file is kept)."""
-    line = "%s [BACKGROUND] %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), msg)
-    try:
-        LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
-        if LOG_FILE.exists() and LOG_FILE.stat().st_size > LOG_MAX:
-            os.replace(LOG_FILE, LOG_FILE.with_suffix(".old.log"))
-        with LOG_FILE.open("a", encoding="utf-8") as f:
-            f.write(line)
-    except OSError:
-        pass
 
 
 def load_cfg():
@@ -416,7 +401,7 @@ CATALOG = {
         ["Turn sleep off while it runs (Settings → System → Power & sleep).", "Press Start again."])),
     "BG-0": dict(fix=None, block=False, text=(
         "The connection ended without a specific reason.", ["Windows gave no reason."],
-        ["Copy diagnostics and look at the event log entry (TerminalServices-RDPClient, event 1026).", "Press Start again."])),
+        ["Look at the event log entry (TerminalServices-RDPClient, event 1026).", "Press Start again."])),
     "BG-WORKER": dict(fix=None, block=False, text=(
         "The second session is open, but the macro did not start in it.",
         ["The EXE is in Downloads or a path with special characters.", "Antivirus or the downloaded-file block.", "The sign-in task is missing."],
@@ -507,20 +492,6 @@ def free_ram():
         return None
 
 
-def image_of(pid):
-    """Full path of the program with this process id, "" if Windows does not tell."""
-    k = ctypes.WinDLL("kernel32")
-    k.OpenProcess.restype = ctypes.c_void_p
-    h = k.OpenProcess(0x1000, False, int(pid))          # PROCESS_QUERY_LIMITED_INFORMATION
-    if not h:
-        return ""
-    try:
-        n, name = wintypes.DWORD(1024), ctypes.create_unicode_buffer(1024)
-        return name.value if k.QueryFullProcessImageNameW(ctypes.c_void_p(h), 0, name, ctypes.byref(n)) else ""
-    finally:
-        k.CloseHandle(ctypes.c_void_p(h))
-
-
 def other_benz():
     """Is the background mode of a sister program running? Its session must not be signed out."""
     for where in (p / me() for p in OTHER):
@@ -608,13 +579,6 @@ def issues(cfg, f, last_disconnect=None, conflict=False):
     return out
 
 
-def facts_line(f):
-    """One log line on this PC's setup; no names, links or passwords."""
-    keys = ("edition", "build", "child_on", "stock_dll", "hello_only", "pin", "rdp_off", "service", "port",
-            "listening", "restart", "roblox", "store", "changed")
-    return "check " + " ".join("%s=%s" % (k, f.get(k)) for k in keys)
-
-
 # ------------------------------------------------------------------ password (Windows' own per-account encryption)
 class _Blob(ctypes.Structure):
     _fields_ = [("n", wintypes.DWORD), ("p", ctypes.POINTER(ctypes.c_char))]
@@ -662,7 +626,7 @@ def _sign_in(name, text):
 
 
 def microsoft_mail():
-    """E-mail address if this Windows account is a Microsoft account. Stays on the PC, never goes into the log."""
+    """E-mail address if this Windows account is a Microsoft account. Stays on the PC."""
     import winreg
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
@@ -690,7 +654,6 @@ def change_password(old, new):
     n.argtypes, n.restype = [wintypes.LPCWSTR] * 4, wintypes.DWORD
     err = n(os.environ.get("COMPUTERNAME"), os.environ.get("USERNAME", ""), old, new)
     _CHECKED.clear()
-    log("password_changed ok=%s err=%s" % (str(err == 0).lower(), err))
     return err
 
 
@@ -937,11 +900,9 @@ def hold_autostart():
         with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, APPROVED_KEY, 0, winreg.KEY_SET_VALUE) as k:
             for n in names:
                 winreg.SetValueEx(k, n, 0, winreg.REG_BINARY, AUTORUN_DISABLED)
-    except OSError as e:
-        log("WARN autostart_hold_failed type=%s" % type(e).__name__)
+    except OSError:
         release_autostart()
         return False
-    log("autostart_held entries=%d" % len(names))
     return True
 
 
@@ -980,10 +941,8 @@ def release_autostart(older_than=0.0):
                     winreg.SetValueEx(k, n, 0, winreg.REG_BINARY, bytes.fromhex(before))
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, AUTORUN_MARK, 0, winreg.KEY_SET_VALUE) as k:
             winreg.DeleteValue(k, "AutorunWas")
-    except (OSError, ValueError, TypeError) as e:
-        log("WARN autostart_release_failed type=%s" % type(e).__name__)
+    except (OSError, ValueError, TypeError):
         return False
-    log("autostart_released entries=%d" % len(was))
     return True
 
 
@@ -1006,10 +965,8 @@ def hold_minimized_drawing():
                 winreg.SetValueEx(k, TSC_MARK, 0, winreg.REG_SZ, json.dumps({"what": was}))
         with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, CLIENT_KEY, 0, winreg.KEY_SET_VALUE) as k:
             winreg.SetValueEx(k, TSC_VALUE, 0, winreg.REG_DWORD, TSC_KEEP_DRAWING)
-    except OSError as e:
-        log("WARN minimized_drawing_failed type=%s" % type(e).__name__)
+    except OSError:
         return False
-    log("minimized_drawing_on")
     return True
 
 
@@ -1031,16 +988,14 @@ def release_minimized_drawing():
                 winreg.SetValueEx(k, TSC_VALUE, 0, winreg.REG_DWORD, int(was))
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, AUTORUN_MARK, 0, winreg.KEY_SET_VALUE) as k:
             winreg.DeleteValue(k, TSC_MARK)
-    except (OSError, ValueError, TypeError, AttributeError) as e:
-        log("WARN minimized_drawing_release_failed type=%s" % type(e).__name__)
+    except (OSError, ValueError, TypeError, AttributeError):
         return False
-    log("minimized_drawing_restored")
     return True
 
 
 # ------------------------------------------------------------------ outer side: IPC and status
 def send(do):
-    if do not in ("start", "stop", "shot"):
+    if do not in ("start", "stop"):
         raise ValueError(do)
     path = folder() / "cmd.json"
     n = _num(read(path).get("n"), 0) + 1
@@ -1081,7 +1036,6 @@ def open_viewer(cfg):
     if not h:
         w, ht = size_of(cfg)
         subprocess.Popen(command("--bg-host", str(w), str(ht)), env=clean_env(), close_fds=True)
-        log("viewer_start size=%dx%d" % (w, ht))
     elif h.get("hwnd"):
         u = ctypes.windll.user32
         u.ShowWindow(int(h["hwnd"]), 9)                     # SW_RESTORE
@@ -1108,7 +1062,6 @@ def sign_out_leftover(why):
         ok = bool(ctypes.windll.wtsapi32.WTSLogoffSession(None, old, False))
     except (AttributeError, OSError):
         ok = False
-    log("leftover_signed_out session=%s ok=%s why=%s" % (old, str(ok).lower(), why))
     return old if ok else None
 
 
@@ -1167,7 +1120,6 @@ def after_close(before):
         time.sleep(0.5)
     time.sleep(4)
     names = hung(before, load_now(3.0))
-    log("after_close hung=%s" % (",".join(names) or "none"))
     return names
 
 
@@ -1186,7 +1138,6 @@ def close_all():
         arm(False)
     except OSError:
         pass
-    log("close_all")
 
 
 def pending_start(st):
@@ -1438,15 +1389,8 @@ def host_main(w, h):
         return 0
     path = folder() / "host.json"
     state = {"pid": os.getpid(), "born": born(os.getpid()), "state": "starting", "at": time.time()}
-    started, logged = time.time(), [""]
-    log("window_open size=%dx%d" % (w, h))
 
     def say(**kw):
-        new = kw.get("state")
-        if new and new != logged[0]:
-            logged[0] = new
-            log("%swindow state=\"%s\" after_s=%.1f" % ("WARN " if new.startswith(("closed", "error")) else "", new,
-                                                       time.time() - started))
         state.update(kw, at=time.time())
         try:
             write(path, state)
@@ -1612,7 +1556,6 @@ def host_main(w, h):
             while child_session() is not None and time.time() < gone:      # failed with reason 1 (live 22:21)
                 time.sleep(0.5)
             time.sleep(2.0)
-            log("leftover_signed_out session=%s why=viewer_start gone=%s" % (old, str(child_session() is None).lower()))
             say(state="starting", signed_out=old)
         set_extended(unk.value, "ConnectToChildSession", True)
         rdp.set("Server", "localhost")
@@ -1734,11 +1677,9 @@ def open_game(uri):
     if exe:
         try:
             os.startfile(exe, "open", uri)         # Windows starts Roblox in exactly the same way
-            log("roblox_start via=roblox.com store=%s" % str(roblox_store()).lower())
             return
-        except OSError as e:
-            log("WARN roblox_start_failed type=%s" % type(e).__name__)
-    log("roblox_start via=windows store=%s" % str(roblox_store()).lower())
+        except OSError:
+            pass
     os.startfile(uri)
 
 
@@ -1842,11 +1783,9 @@ class Worker:
                 self.seen = cmd.get("n")
             if want_ and self.app.running() and not self.stopping and not outer_alive(want_):
                 self.stopping = True
-                log("worker outer_closed action=stop")
                 self.app.stop("The macro was closed in the main window")
             elif want_ and self.app.running() and not self.stopping and cut_off():
                 self.stopping = True
-                log("worker window_gone action=stop")
                 self.app.stop("Windows disconnected the background window, fishing has stopped. F1 opens it again "
                               "(BG-DISCONNECTED)")
             elif not self.app.running():
@@ -1856,7 +1795,6 @@ class Worker:
             time.sleep(1.0)
 
     def obey(self, do):
-        log("worker obey=%s" % do)
         self.obeyed = True
         if do == "start" and not self.app.running() and not self.launching:
             self.error = ""
@@ -1870,19 +1808,15 @@ class Worker:
         elif do == "stop":
             self.need_click = False
             self.app.stop("Stop in the main window")
-        elif do == "shot":
-            self.app.screenshot()
 
     def launch(self):
         """Open Roblox here; start the macro only once the game is verified in."""
         try:
             got = self.app.launch_roblox()
-        except Exception as e:
-            log("WARN launch_failed type=%s msg=\"%s\"" % (type(e).__name__, e))
+        except Exception:
             got = False
         finally:
             self.launching = False
-        log("worker launch result=%s" % got)
         if got is True:
             self.app.start()
         elif got == "open":
@@ -1906,7 +1840,6 @@ class Worker:
                 self.gone_since, self.need_click = None, False
                 if self.reopened < 2:
                     self.reopened += 1
-                    log("WARN roblox_gone action=reopen n=%d" % self.reopened)
                     self.launching = True
                     self.spawn(self.launch)
                 else:
@@ -1917,10 +1850,9 @@ class Worker:
                     self.app.focus(hwnd)
                 self.showing = ctypes.windll.user32.GetForegroundWindow() == hwnd
             if self.showing != self.was_showing:
-                log("%sroblox_in_front=%s" % ("" if self.showing else "WARN ", str(self.showing).lower()))
                 self.was_showing = self.showing
-        except Exception as e:
-            log("WARN front_failed type=%s msg=\"%s\"" % (type(e).__name__, e))
+        except Exception:
+            pass
 
     def report(self):
         with self.lock:
@@ -1936,7 +1868,6 @@ class Worker:
 
     def leave(self):
         """Mode switched off: stop, close Roblox here, sign this session out."""
-        log("worker leave")
         try:
             if self.app.running():
                 self.app.stop("Background mode switched off")
@@ -1971,7 +1902,6 @@ class Outer:
         m = message(code)
         self.text = "%s %s (%s)%s" % (m["what"], m["steps"][0] if m["steps"] else "", code, extra)
         self.fix = m["fix"]
-        log("WARN refused code=%s" % code)
 
     def start(self):
         if not self.busy():
@@ -1994,7 +1924,6 @@ class Outer:
             if worker_status() and host_status().get("state") == "connected":
                 want(cfg)                       # everything is open: start fishing at once
                 send("start")
-                log("start_sent")
                 self.text = ""
                 return
             self.text = "Checking Windows …"
@@ -2002,7 +1931,6 @@ class Outer:
                 self.text = "The private server link in config.json (bg_link) is not a roblox.com link."
                 return
             f = facts()
-            log(facts_line(f))
             blocking = [c for c in issues(cfg, f, conflict=bool(roblox_here())) if CATALOG[c]["block"]]
             if blocking:
                 return self.refuse(blocking[0])
@@ -2035,10 +1963,8 @@ class Outer:
                 self.refuse("BG-WORKER")
             else:
                 send("start")
-                log("start_sent")
                 self.text = ""
         except Exception as e:
-            log("ERROR start_failed type=%s msg=\"%s\"" % (type(e).__name__, e))
             self.text = "Background mode could not start: %s" % e
 
     def stop(self):
@@ -2054,5 +1980,5 @@ class Outer:
             time.sleep(STOP_CONFIRM_S)
             st = worker_status()
             if st and _num(st.get("seen"), -1) < _num(sent, 0) and st.get("pid"):
-                log("WARN worker_unanswered_stop ended=%s" % end_process(st["pid"]))
+                end_process(st["pid"])
         threading.Thread(target=watch, daemon=True).start()

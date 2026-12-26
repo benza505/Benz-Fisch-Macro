@@ -1,8 +1,8 @@
 """Benz Fisch Macro - only reads the screen and uses mouse and keyboard.
 
-F1 = start/stop, F7 = save a report, F8 = exit"""
+F1 = start/stop, F8 = exit
+"""
 import ctypes
-import faulthandler
 import json
 import math
 import os
@@ -13,7 +13,6 @@ import threading
 import time
 import tempfile
 import tkinter as tk
-import traceback
 from ctypes import wintypes
 from pathlib import Path
 
@@ -26,7 +25,6 @@ import background as bg
 import discord
 import paths
 import scan
-import trace_log as trace
 import ui
 from control import Controller
 from paths import DATA, HERE, RES
@@ -73,7 +71,7 @@ user32.IsHungAppWindow.argtypes = [wintypes.HWND]
 user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
 user32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
 user32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
-VK_F1, VK_F7, VK_F8 = 0x70, 0x76, 0x77
+VK_F1, VK_F8 = 0x70, 0x77
 
 
 def load_config():
@@ -183,7 +181,6 @@ class Bot:
         self.widths = []
         self.red = self.wide = None      # red bar or chains in this picture, known bar width
         self.chains = None               # only while reeling
-        self.grab_time = 0.0
         self.dark_at = self.dark_since = -100.0      # since when Windows gives no picture
         self.other_slot = False  # something other than the rod in hand
         self.no_meter = 0        # casts in a row without a cast meter
@@ -209,8 +206,8 @@ class Bot:
         self.rod_ok = False      # rod certainly in hand?
         self.styled = False      # rod with a colourful bar?
         self.slot_works = False  # slot frame ever detected?
-        self.trace = trace.Trace(name)
-        self.traced = False      # is a log section running?
+        self.active = False      # is the fine Windows clock on?
+        self.count = dict(clicks=0, refused=0, views=0, black=0)     # since the start, to tell why nothing bites
         self.kept = self.looked = 0.0
         self.pending = 0.0       # until then the rod is still in the water (also after Alt+Tab)
         self.slot_blind = False  # slot frame not readable here
@@ -219,7 +216,7 @@ class Bot:
         self.seen_at = -100.0    # when Roblox was last certainly in front
         self.by_hand = ""        # reason if somebody stopped it themselves
         self.news = discord.News(self, discord_settings)
-        self.waiting = []        # last pictures after the cast, in case nothing is detected
+        self.waiting = False     # cast, and nothing detected since then
 
     def say(self, text):
         self.last_said = text
@@ -232,7 +229,6 @@ class Bot:
         title = ctypes.create_unicode_buffer(64)
         user32.GetWindowTextW(hwnd, title, 64)
         if title.value != "Roblox":
-            self.missing = "not in front", hwnd
             return None
         r, p = wintypes.RECT(), wintypes.POINT(0, 0)
         user32.GetClientRect(hwnd, ctypes.byref(r))
@@ -243,10 +239,8 @@ class Bot:
         if now - self.keys_at < KEYS_REST:
             # Alt, Windows key or Print Screen: Alt+Tab, start menu, search or a screenshot is about to open. A click into
             # the game would close it right away.
-            self.missing = "Alt or Windows key pressed", hwnd
             return None
         if r.right < 640 or r.bottom < 360:
-            self.missing = "too small (%dx%d)" % (r.right, r.bottom), hwnd
             return None
         return p.x, p.y, r.right, r.bottom
 
@@ -257,10 +251,6 @@ class Bot:
         if win is None:
             raise Paused
         self.win, self.seen_at = win, time.perf_counter()
-        if self.trace.last.get("window") != win:
-            self.trace.n["seen_window"] += 1
-            self.trace.change("window", win, "WINDOW", place="%d,%d" % win[:2], size="%dx%d" % win[2:],
-                              known=win[2:] in KNOWN or "%dx%d" % win[2:] in self.cfg.get("sizes", {}))
         if self.size != win[2:]:
             self.size = win[2:]
             self.slot_works = self.size in KNOWN
@@ -284,43 +274,26 @@ class Bot:
         ok = self.mouse.probe()
         if ok is None:
             return
-        self.trace.n["clicks"] += 1
+        self.count["clicks"] += 1
         if not ok:
-            self.trace.n["refused"] += 1
-        self.trace.change("click", ok, "CLICK", accepted=ok)
+            self.count["refused"] += 1
 
     def game(self):
         """Does the Roblox window still exist? "closed", "frozen" or "open"."""
         hwnd = user32.FindWindowW(None, "Roblox")
         return "closed" if not hwnd else "frozen" if user32.IsHungAppWindow(hwnd) else "open"
 
-    def no_window(self):
-        """Record why nothing works right now."""
-        why, hwnd = getattr(self, "missing", ("not in front", None))
-        if self.trace.last.get("window") != why:
-            self.trace.n["no_window"] += 1
-            pid = wintypes.DWORD()
-            if why == "not in front":         # only the other window in front, never Roblox itself
-                user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid))
-            front = os.path.basename(bg.image_of(pid.value)) if pid.value else ""
-            self.trace.change("window", why, "WINDOW", roblox=why, front=front or "?",
-                              roblox_open=bool(user32.FindWindowW(None, "Roblox")))
-
     def read_reel(self):
         t = time.perf_counter()
         self.strip = self.grab(self.reader.box)
-        self.grab_time += time.perf_counter() - t
         r = self.reader.read(self.strip)
         self.red = None
         # The template matches exactly, or the reel bar is gone: then there are no chains
         known = self.reader.own and (self.reader.certain or self.reader.name in BANDS and not self.reader.strip)
         if self.chains and not self.chains.usual(r) and (self.chains.on or not known):
-            was = self.chains.on
-            if not was:
+            if not self.chains.on:
                 self.chains.args = self.reader.args
             self.red = self.chains.read(t, self.chain_strip())
-            if self.chains.on != was:
-                self.trace.log("REELBAR", found="chains around the bar" if self.chains.on else "chains gone again")
             if self.red is not None:
                 return self.red
         if not self.reader.own:
@@ -356,8 +329,6 @@ class Bot:
         r = rd.read(self.grab(rd.box))
         if r is None or not r.sure:
             return False
-        if abs(place - self.place) > 1.5 * s or self.reader.any:
-            self.trace.log("REELBAR", found="height corrected", old=float(self.place), height=float(place))
         self.reader, self.place, self.styled = rd, place, False
         return True
 
@@ -387,7 +358,6 @@ class Bot:
         self.scale, self.place = spot
         self.reader, self.styled, self.wide = ReelReader(*self.size, *spot), False, last.right - last.left
         self.widths = []
-        self.trace.log("REELBAR", found="red bar", left=float(last.left), right=float(last.right), line=float(last.line))
         return True
 
     def sleep(self, sec):
@@ -400,9 +370,9 @@ class Bot:
     def loop(self):
         with mss.MSS() as self.sct:
             while not self.quit:
-                if self.running != self.traced:
-                    self.traced = self.running
-                    self.note_safely(self.trace_switch)
+                if self.running != self.active:
+                    self.active = self.running
+                    self.safely(self.switch)
                 try:
                     self.check()
                     if self.need_setup:
@@ -411,7 +381,6 @@ class Bot:
                 except Paused:
                     self.mouse.hold(False)
                     if self.running:
-                        self.note_safely(self.no_window)
                         self.say("Waiting for the Roblox window ...")
                     time.sleep(0.1)
                 except mss.exception.ScreenShotError:
@@ -420,7 +389,6 @@ class Bot:
                     now = time.perf_counter()
                     if now - self.dark_at > 60:
                         self.dark_since = now
-                        self.trace.log("ERROR", kind="no picture", text="Windows gives no picture, trying again")
                     self.dark_at = now
                     self.say("Windows gives no picture right now. Still trying ...")
                     if now - self.dark_since > 30:
@@ -433,30 +401,21 @@ class Bot:
                     self.mouse.hold(False)
                     self.running = False
                     self.say(f"Error: {e}")
-                    self.trace.n["errors"] += 1
-                    where = traceback.extract_tb(e.__traceback__)[-3:]
-                    self.trace.log("ERROR", kind=type(e).__name__, text=e,
-                                   spot=" < ".join("%s:%d" % (f.name, f.lineno) for f in reversed(where)))
             self.mouse.hold(False)
-            if self.traced:
-                self.note_safely(self.trace.end)
-            self.trace.flush()
 
-    def trace_switch(self):
+    def switch(self):
         # The fine Windows timer costs power and speed in the whole system: only while fishing
-        (ctypes.windll.winmm.timeBeginPeriod if self.traced else ctypes.windll.winmm.timeEndPeriod)(1)
-        if self.traced:
+        (ctypes.windll.winmm.timeBeginPeriod if self.active else ctypes.windll.winmm.timeEndPeriod)(1)
+        if self.active:
             for k in SYSTEM_KEYS:            # forget old key presses
                 user32.GetAsyncKeyState(k)
-            self.trace.begin(self.cfg)
+            self.count = dict.fromkeys(self.count, 0)
             self.slow_reels = self.blind = self.rests = self.unseen = 0
             self.proven = False
             self.by_hand = ""
             self.news.begin()
         else:
-            self.trace.log("MESSAGE", text=self.last_said)
             self.news.end(self.by_hand or self.last_said, self.by_hand == "F1")
-            self.trace.end()
 
     def speed(self):
         """Speed mode on and the PC fast enough?"""
@@ -487,12 +446,22 @@ class Bot:
             self.early += 1              # too early several times in a row: larger steps
             self.pause = self.pause_min = min(2.4, self.pause + 0.15 * self.early)
 
-    def note_safely(self, work):
-        """An error while logging must never stop the fishing."""
+    def why(self):
+        """What probably went wrong if nothing ever bites, or None."""
+        n = self.count
+        if n["views"] and n["black"] > n["views"] / 2:
+            return ("The macro only sees a black picture. Set Roblox to windowed mode (Alt+Enter) and turn off overlays or "
+                    "recording programs.")
+        if n["refused"] and n["refused"] >= n["clicks"] / 2:
+            return ("Windows does not accept the clicks. Roblox is probably running as administrator: start Roblox normally.")
+        return None
+
+    def safely(self, work):
+        """An error in a side job must never stop the fishing."""
         try:
             work()
-        except Exception as e:
-            self.trace.log("ERROR", kind=type(e).__name__, text="while logging")
+        except Exception:
+            pass
 
     def setup(self):
         self.need_setup = False
@@ -504,14 +473,14 @@ class Bot:
         next_cast = max(time.perf_counter() + 0.5, self.pending)     # do not reel the rod in after Alt+Tab
         last_try = last_shake = last_place = 0.0
         no_shake = 0.0               # ignore SHAKE until then (false match)
-        self.waiting.clear()
+        self.waiting = False
         if self.reader:
             self.reader.reset()
         while True:
             self.check()
             # 1. Reeling always comes first
             if self.reel_started():
-                self.waiting.clear()
+                self.waiting = False
                 self.unseen += self.doubt
                 self.doubt = False           # the cast without a meter was one after all
                 if self.reel():
@@ -530,7 +499,7 @@ class Bot:
                     if self.recheck_place():
                         continue
             if look and self.shake_visible():
-                self.waiting.clear()
+                self.waiting = False
                 self.unseen += self.doubt
                 self.doubt = False           # the cast without a meter was one after all
                 if self.do_shake():
@@ -545,30 +514,21 @@ class Bot:
             # 3. Casting
             if self.cfg["auto_cast"] and now >= next_cast:
                 if self.waiting:         # cast, then nothing detected the whole time
-                    self.trace.n["timeouts"] += 1
-                    self.trace.log("NOTHING", text="neither SHAKE nor reel bar detected after the cast")
                     if self.speed():         # maybe the bobber was not in the water: keep casting
                         self.power = min(self.cfg["cast_range"][0], self.power + 0.15)
-                    for i, img in enumerate(self.waiting):
-                        self.trace.picture("nothing_detected", img, 10)
-                    self.waiting.clear()
+                    self.waiting = False
                 if failed >= self.cfg["max_failed_casts"] and self.proven:
                     # It worked before, so do not give up: without input Roblox kicks you after 20 minutes
                     failed = 0
                     pause = min(120, 30 * 2 ** self.rests)
                     self.rests += 1
                     next_cast = time.perf_counter() + pause
-                    self.trace.log("PAUSE", seconds=pause, number=self.rests, text="several casts without a bite")
-                    if self.rests <= 3:
-                        self.trace.picture("no_bite", self.grab(), 12)
                     self.say("No bite. Next try in %d seconds ..." % pause)
                     last_try = now + pause - 1            # leave the message visible
                     continue
                 if failed >= self.cfg["max_failed_casts"]:
                     self.running = False
-                    guess = [t for t in self.trace.verdict() if "clicks" in t or "black" in t]
-                    self.say("Stopped: " + (guess[0] if guess else
-                                             "several casts without a bite. Is the rod on key 1?"))
+                    self.say("Stopped: " + (self.why() or "several casts without a bite. Is the rod on key 1?"))
                     raise Paused
                 failed += 1
                 if self.need_rod:
@@ -603,7 +563,6 @@ class Bot:
                     if self.no_meter >= 3 and self.rod_in_hand():
                         # The rod is there, only the meter cannot be detected here: the cast counts. Clicking again would
                         # reel the line back in.
-                        self.trace.log("CAST", text="meter not readable, waiting for the bite anyway")
                         self.no_meter = 0
                         next_cast = self.pending = time.perf_counter() + min(12.0, self.cfg["bite_timeout"])
                         continue
@@ -613,7 +572,6 @@ class Bot:
                         self.blind += 1
                         self.no_meter = 1
                         if self.blind <= 2:
-                            self.trace.log("CAST", text="neither meter nor frame readable, waiting for the bite")
                             next_cast = self.pending = time.perf_counter() + min(12.0, self.cfg["bite_timeout"])
                         else:
                             self.need_rod, next_cast = True, time.perf_counter() + 0.3
@@ -635,14 +593,12 @@ class Bot:
     def shake_visible(self):
         """0 = no SHAKE, 1 = button without marker, 2 = with blue marker"""
         img = self.grab()
-        self.trace.n["views"] += 1
+        self.count["views"] += 1
         dark = int(img[::60, ::60].max()) < 12
-        self.trace.n["black"] += dark
-        self.trace.change("picture", dark, "PICTURE_IS", black=dark, brightness=float(img[::60, ::60].mean()))
+        self.count["black"] += dark
         state = self.shake.state(img)
         if state:
             self.mark_shake()
-        self.trace.change("shake", state, "SHAKE", state=("gone", "button without marker", "marked")[state])
         return state
 
     def mark_shake(self):
@@ -682,11 +638,9 @@ class Bot:
         return out
 
     def keep_waiting(self, now):
-        """Keep a picture every 2 s after the cast. It only goes to disk if nothing was detected until the end."""
-        most = 8 if self.size[0] <= 1920 else 4          # save memory
-        if self.rod_ok and now < self.pending and now - self.kept > 2 and len(self.waiting) < most and self.cfg["auto_cast"]:
-            self.kept = now
-            self.waiting.append(self.grab().copy())
+        """The line has been in the water for 2 s and nothing was detected so far."""
+        if self.rod_ok and now < self.pending and now - self.kept > 2 and self.cfg["auto_cast"]:
+            self.waiting = True
 
     def reel_started(self):
         """Several clear pictures in a row, so that snow or text does not count as reeling."""
@@ -750,7 +704,6 @@ class Bot:
         if self.recenter():
             return True                      # the normal white reel bar after all, just a little higher or lower
         self.profile = None
-        self.trace.log("REELBAR", found=("bar in a frame" if isinstance(rd, InnerReader) else "special colours"), scale=float(spot[0]), height=float(spot[1]))
         return True
 
     def own_names(self):
@@ -812,7 +765,6 @@ class Bot:
     def use_own(self, rd):
         self.reader, self.styled, self.profile = rd, True, rd.name
         self.scale, self.place = rd.args[2:4]
-        self.trace.log("REELBAR", found=rd.name, scale=float(self.scale), height=float(self.place))
 
     def pick_reader(self, spot):
         """The reader that sees fish and bar at this spot, or None."""
@@ -893,15 +845,12 @@ class Bot:
         self.scale, self.place = spot
         self.cfg.setdefault("sizes", {})["%dx%d" % self.size] = list(spot)
         save_config({"sizes": self.cfg["sizes"]})
-        self.trace.log("REELBAR", found="new window size", kind=find.__name__, scale=float(spot[0]),
-                       height=float(spot[1]))
         return True
 
     def do_shake(self):
         """Click SHAKE until the reeling starts or no SHAKE comes any more. False = clicks have no effect, so probably a
         false match."""
         self.say("SHAKE")
-        self.trace.n["shakes"] += 1
         begin = last = time.perf_counter()
         before, seen_at = None, 0.0  # spot in the last picture with a button
         hit, hit_at, same = None, 0.0, 0
@@ -926,8 +875,6 @@ class Bot:
                 if sure and (not again or now - hit_at > (0.1 if quick and same < 2 else 0.18)):
                     same = same + 1 if again else 0
                     if same >= 12:
-                        self.trace.log("SHAKE", text="clicks have no effect", place="%d,%d" % spot)
-                        self.trace.picture("shake", self.grab(), 3)
                         return False
                     # If a quick click had no effect, do the next one calmly
                     self.click(spot[0], spot[1] + 36 * self.shake.size, quick and not again)
@@ -953,7 +900,6 @@ class Bot:
         self.mouse.hold(False)
         self.mouse.move(self.win[0] + x, self.win[1] + y)
         time.sleep(0.012 if quick else 0.03)             # Roblox must see the mouse over the button first
-        self.trace.n["shake_clicks"] += 1
         self.mouse.hold(True)
         try:
             time.sleep(0.02 if quick else 0.04)
@@ -971,8 +917,7 @@ class Bot:
         img = self.grab()
         slot = selected_slot(img)
         if slot and (slot[0] is None or str(slot[0]) == self.cfg["rod_key"]):
-            self.note_safely(lambda: self.know_rod(img, slot))
-        self.trace.change("slot", slot and slot[0], "SLOT", framed="none detected" if slot is None else slot[0] or "yes")
+            self.safely(lambda: self.know_rod(img, slot))
         self.other_slot = slot is not None and slot[0] is not None and str(slot[0]) != self.cfg["rod_key"]
         if slot is None:
             return False
@@ -989,8 +934,6 @@ class Bot:
             self.framed = self.wide = None
             self.widths = []
             self.ctrl.accel = rod["pace"] or Controller().accel
-            self.trace.log("ROD", known=bool(rod["fish"]), fish=rod["fish"], pace=float(self.ctrl.accel),
-                           framed=bool(rod["framed"]))
 
     def take_rod(self):
         """Take the rod and check the slot frame to see whether it worked."""
@@ -1004,7 +947,6 @@ class Bot:
                 self.sleep(0.4)
                 return
             press_key(self.cfg["rod_key"])
-            self.trace.log("KEY", key=self.cfg["rod_key"], text="take rod")
             end = time.perf_counter() + 0.9
             while time.perf_counter() < end and not self.rod_in_hand():
                 self.sleep(0.05)
@@ -1045,7 +987,7 @@ class Bot:
         meter.prepare(self.grab(meter.box))
         self.mouse.hold(True)
         start, hist = time.perf_counter(), None
-        end, looks, img = "", 0, None
+        end, looks = "", 0
         peak = grown = 0.0
         try:
             while True:
@@ -1064,8 +1006,6 @@ class Bot:
                         end = "reeling still running"
                         break
                 self.click_check()
-                if img is None and not hist and t > (0.3 if ready else 0.45):
-                    img = self.grab().copy()          # no meter yet: picture for the log
                 if hist:
                     p = hist[-1][1]
                     self.mark_cast(meter, p)
@@ -1101,12 +1041,6 @@ class Bot:
                 ok, end = False, "rod not in hand"
         if ok:
             self.unseen = 0
-        self.trace.n["casts"] += 1
-        self.trace.n["meter"] += ok
-        self.trace.log("CAST", ok=ok, goal=goal, reached=peak, duration=time.perf_counter() - start, frames=looks, end=end,
-                       click=self.mouse.landed)
-        if not ok:
-            self.trace.picture("cast", img, 3)
         self.kept = time.perf_counter()
         return ok
 
@@ -1127,12 +1061,6 @@ class Bot:
             if g.press(t, r):
                 self.mouse.strike(True, True)
                 self.pressed = t, True
-                self.trace.log("MINIGAME", what="Meteor", pressed=True, left_s=round(g.impact - t, 3),
-                               glowed=g.bright is not None)
-            if g.note:
-                self.trace.log("MINIGAME", what="Meteor", **g.note)
-                g.note = None
-        self.goals_seen(t, goals, r)
         if self.marks.on and goals:
             scale, d = self.scale, 26 * self.scale
             shapes = []
@@ -1140,15 +1068,6 @@ class Bot:
                 x = self.size[0] / 2 + (q.x - 0.5) * TRACK_W * scale
                 shapes += [("line", x, self.place - 5 * d, x, self.place + d, scan.PINK), ("text", x + 8, self.place - 5 * d, q.name, scan.PINK)]
             self.marks.add("game", *shapes)
-
-    def goals_seen(self, t, goals, r):
-        """For the log: was the bar in the right place when the goal arrived?"""
-        self.told = [p for p in self.told if t - p[0] < 0.6]
-        for q in goals:
-            if q.when - t < 0.02 and r is not None and r.left is not None and all(abs(q.x - p[1]) > 0.05 for p in self.told):
-                self.told.append((t, q.x))
-                self.goal_count[1] += 1
-                self.goal_count[0] += r.left <= q.x <= r.right
 
     def judge(self):
         """Minigame of the Blackfairy Rod: press when the line is in the middle of the knife."""
@@ -1181,7 +1100,6 @@ class Bot:
             return                                       # measure again more exactly later
         if wait < -0.03:
             j.done = t                                   # too late: pressing beside it hurts more than not pressing at all
-            self.trace.log("MINIGAME", pressed=False, too_late=-wait)
             return
         time.sleep(max(0.0, wait))
         self.mouse.strike(True, self.soul_right)
@@ -1189,14 +1107,10 @@ class Bot:
         self.calm = j.done + 4.5                         # the fish stands still for this long after a hit
         self.pressed = j.done, self.soul_right
         self.reader.shaken(True)
-        self.trace.log("MINIGAME", pressed=True, key="right" if self.soul_right else "space", pace=j.speed,
-                       readings=len(j.path), offset=self.soul_lag)
 
     def judged(self, j):
         """Learn from where the line stopped."""
         x = j.result() if j.hit else None
-        self.trace.log("MINIGAME", knife="gone", pressed=j.hit, seen=len(j.path),
-                       line=x if isinstance(x, str) else "?" if x is None else "%.0f" % x)
         if x == "on":
             self.soul_right = not self.soul_right
         elif x is not None and 4 < abs(x) < 60:
@@ -1217,16 +1131,13 @@ class Bot:
         start = last = bar_seen = time.perf_counter()
         said = inside = total = 0
         lost = start                         # since when the bar is no longer readable
-        blind = barless = flips = 0          # for the log
-        held, strips, kept, end = False, [], 0.0, "reel bar gone"
-        reds, self.grab_time = 0, 0.0
-        self.game, self.goal_count, self.told, self.game_cost = None, [0, 0], [], 0.0
+        strips, kept, end = [], 0.0, "reel bar gone"
+        reds = 0
+        self.game, self.game_cost = None, 0.0
         self.chains = ChainReader(*self.reader.args)
         fill = looked = checked = 0.0        # progress of the catch, when last checked
         tried = 0.0                          # when last looked for a rod with a template
         out = []                             # pictures while the fish is beside the bar
-        self.trace.log("REELBAR", found="reeling starts", colourful=self.styled, scale=float(self.scale),
-                       height=float(self.place))
         line, fresh = 0.5, start
         keep, away = Keeper(isinstance(self.reader, InnerReader)), 0.0           # against slashes and other effects in front of the reel bar
         try:
@@ -1286,9 +1197,7 @@ class Bot:
                     r2 = new.read(self.grab(new.box))
                     if r2 is not None and r2.left is not None:
                         self.reader, r, self.styled, bar_seen = new, r2, True, t
-                        self.trace.log("REELBAR", found="switched to special colours")
                 if r is None:
-                    blind += 1
                     if self.styled and self.reader.strip and t - last < 1.5:
                         # Reel bar still there, only the fish is covered for a moment
                         self.mouse.hold(c.update(t, line, None, None))
@@ -1326,14 +1235,11 @@ class Bot:
                         self.reader, r = new, r2
                 last, line = t, r.line
                 total += 1
-                barless += r.left is None
                 if r.left is not None and r.left <= r.line <= r.right:
                     inside += 1
                 elif len(out) < 4 and (not out or t - out[-1][0] > 0.4):
                     out.append((t, self.strip.copy()))
                 want = c.update(t, r.line, r.left, r.right)
-                flips += want != held
-                held = want
                 self.mouse.hold(want)
                 self.mark_reel(r, want)
                 if t - said > 0.3:
@@ -1346,58 +1252,24 @@ class Bot:
             self.release()
             self.chains = self.soul = self.game = None
             c.goals = []
-            if self.goal_count[1]:
-                self.trace.log("MINIGAME", goals=self.goal_count[1], hit=self.goal_count[0])
             self.framed = getattr(self.reader, "known", None) or self.framed      # even if Alt+Tab comes in between
             good = total >= 3 and last - start > 1.5 and inside > 0.5 * total
-            self.trace.log("REELING", seconds=last - start, frames=total, per_second=total / max(0.01, last - start),
-                           in_bar="%d%%" % (100 * inside // max(1, total)), no_bar=barless, unreadable=blind,
-                           click_changes=flips, covered=keep.saved, end=end,
-                           grab_ms=1000 * self.grab_time / max(1, total + blind), progress=float(fill))
-            if total >= 3:
-                self.trace.n["reels"] += 1
-                self.trace.n["good_reels"] += good
-            if not good and strips and total >= 3:
-                wide = min(s.shape[1] for s in strips)
-                self.trace.picture("reelbar", np.vstack([s[:, :wide] for s in strips]), 6)
-            elif good and out and inside < 0.85 * total:
+            if good and out and inside < 0.85 * total:
                 wide, high = min(s.shape[1] for _, s in out), min(s.shape[0] for _, s in out)
                 strips = [s[:high, :wide] for _, s in out]
-                self.trace.picture("close", np.vstack(strips), 6)
         self.fast = good and fill >= 0.75
         if good:
             self.slow_reels = self.slow_reels + 1 if total / max(0.01, last - start) < self.enough else 0
-            if self.cfg["speed"] and self.slow_reels == 3:
-                self.trace.log("MESSAGE", text="PC too slow for speed mode, normal pace")
         if total >= 3:
             self.news.reel(good, last - start, strips, fill)
         if good:
-            self.note_safely(lambda: self.rods.learned(c.accel, getattr(self.reader, "known", None)))
+            self.safely(lambda: self.rods.learned(c.accel, getattr(self.reader, "known", None)))
         self.reader.reset()
         if total < 3:
             return False
         self.caught += 1
         self.say(f"Reel no. {self.caught} done ({last - start:.1f}s)")
         return True
-
-
-def save_shot(bot, status):
-    """Raw picture without markings, so that it can be measured. Returns the message."""
-    win = bot.window()
-    if win is None:
-        return "Diagnostic picture: Roblox must be in front"
-    x, y, w, h = win
-    with mss.MSS() as sct:
-        s = sct.grab({"left": x, "top": y, "width": w, "height": h})
-    img = np.frombuffer(s.raw, np.uint8).reshape(s.height, s.width, 4)[..., :3].copy()
-    note = (f"window={w}x{h} reelbar={locate_reel(img)} "
-            f"known={bot.cfg.get('sizes')} shake={bot.shake.state(img)} "
-            f"slot={selected_slot(img)} status={status}")
-    path = DATA / time.strftime("diagnosis_%H%M%S.png")
-    ok, buf = cv2.imencode(".png", img)
-    path.write_bytes(buf.tobytes())
-    path.with_suffix(".txt").write_text(note, encoding="utf-8")
-    return f"Diagnostic picture saved: {path.name} (find it under Files)"
 
 
 class Hidden:
@@ -1432,9 +1304,6 @@ class Hidden:
         self.bot.running = False
         self.say(why)
 
-    def screenshot(self):
-        self.say(save_shot(self.bot, self.text))
-
     find_roblox = staticmethod(bg.game_window)
     focus = staticmethod(bg.focus)
 
@@ -1457,7 +1326,6 @@ class Hidden:
                         end = max(end, time.time() + 60)
                 elif hwnd and time.time() - since >= 8 and not user32.IsHungAppWindow(hwnd):
                     return "open"
-            bg.log("WARN roblox_not_there action=retry")
         return False
 
     def close_roblox(self):
@@ -1479,7 +1347,6 @@ class App:
         bg.release_autostart(older_than=bg.AUTORUN_HOLD_S * 2)   # in case the PC went off in the middle
         self.bg_state = {}
         self.bg_seen = 0.0
-        self.reporting = False
         self.scan, self.scan_turn = None, 0      # window for the scan view, only when it is needed
         self.setting = False             # setup or reset is running right now
         self.ui = ui.Window("Benz Fisch Macro", RES / "Fish_Macro.ico")
@@ -1491,13 +1358,11 @@ class App:
         self.ui.on_close = self.close
         self.ui.show()
         self.closed = False
-        self.keys = {VK_F1: False, VK_F7: False, VK_F8: False}
+        self.keys = {VK_F1: False, VK_F8: False}
         self.thread = threading.Thread(target=self.bot.loop, daemon=True)
         self.thread.start()
         self.was_running = False
         self.next = None
-        self.beat = time.monotonic()
-        threading.Thread(target=self.watch, daemon=True).start()
         self.pulse()
         self.tick()
 
@@ -1545,8 +1410,7 @@ class App:
 
         b.line(0, ui.W, 1030, tags=body)
         x = 37
-        for key, label, action in (("F1", "Start/Stop", self.toggle), ("F7", "Report", lambda: self.report(True)),
-                                   ("F8", "Exit", self.close)):
+        for key, label, action in (("F1", "Start/Stop", self.toggle), ("F8", "Exit", self.close)):
             t = (*body, "key_" + key)
             b.shape(x, 1049, 58, 42, 8, ui.BACK, ui.ACCENT, tags=t)
             b.text(x + 29, 1070, key, "sub", ui.ACCENT, "center", t)
@@ -1558,30 +1422,11 @@ class App:
 
     def pulse(self):
         """Also runs while a dialog is open or tick() is waiting for something."""
-        self.beat = time.monotonic()
         try:
             self.ui.guard()
-        except (OSError, tk.TclError) as e:
-            bg.log("WARN guard_failed type=%s" % type(e).__name__)
+        except (OSError, tk.TclError):
+            pass
         self.pulsing = self.root.after(200, self.pulse)
-
-    def watch(self):
-        """If the window does not respond for 8 s, freeze.txt gets what it is stuck on (only places in the code, no
-        inputs)."""
-        told = False
-        while not self.closed:
-            time.sleep(1)
-            stuck = time.monotonic() - self.beat > 8
-            if stuck and not told:
-                try:
-                    with open(DATA / "freeze.txt", "w", encoding="utf-8") as f:
-                        f.write(time.strftime("%Y-%m-%d %H:%M:%S") + " Version " + VERSION + "\n")
-                        f.flush()
-                        faulthandler.dump_traceback(f, all_threads=True)
-                except OSError:
-                    pass
-                bg.log("WARN window_stuck")
-            told = stuck
 
     def background_off(self):
         """End the second session. If another program is stuck afterwards (graphics overlays), say so: otherwise it slows
@@ -1610,8 +1455,8 @@ class App:
         def run():
             try:
                 box["got"] = work(*args)
-            except Exception as e:
-                bg.log("WARN setup_step_failed type=%s" % type(e).__name__)
+            except Exception:
+                pass
         t = threading.Thread(target=run, daemon=True)
         t.start()
         while t.is_alive():
@@ -1662,7 +1507,6 @@ class App:
             return False
         self.background_note("Checking your PC …")
         f = self.wait_for(bg.facts) or {}
-        bg.log("setup " + bg.facts_line(f))
         codes = bg.issues({}, f)
         for code in ("BG-EDITION", "BG-PATCHED"):          # no program can change this
             if code in codes:
@@ -1697,7 +1541,6 @@ class App:
             self.background_note("Please answer the Windows prompt with Yes …")
             done = self.wait_for(bg.elevate, "enable")
             f = self.wait_for(bg.facts) or {}
-            bg.log("setup " + bg.facts_line(f))
             codes = bg.issues({}, f)
             if any(c in codes for c in admin):
                 tell("BG-UAC" if not done else "BG-RESTART")
@@ -1764,7 +1607,6 @@ class App:
                 self.background_note("The Windows setting has not been reset yet.")
                 self.ui.showwarning(title, "The Windows prompt was not confirmed. Press “Reset” again and then Yes.")
                 return
-            bg.log("reset done")
             self.background_note("Everything reset.")
             self.ui.showinfo(title, "Everything else is back to how it was." if kept else "Everything is back to how it was.")
         finally:
@@ -1864,8 +1706,8 @@ class App:
     def quietly(work, *args):
         try:
             work(*args)
-        except Exception as e:
-            bg.log("WARN %s_failed type=%s" % (work.__name__, type(e).__name__))
+        except Exception:
+            pass
 
     def keep_password(self, text):
         self.cfg["bg_pw"] = bg.protect(text)
@@ -1996,34 +1838,6 @@ class App:
         else:
             self.say("Stopped")
 
-    def report(self, show=False):
-        """Everything for helping into a ZIP file. show: open it in Explorer afterwards (only on a click, not in the
-        middle of the game)."""
-        if self.reporting:
-            return
-        self.reporting = True
-        self.note("Creating report …")
-
-        def work():
-            try:
-                if self.cfg["bg_on"]:
-                    if bg.worker_status():
-                        bg.send("shot")
-                        time.sleep(2.5)          # the second session takes the picture
-                elif self.bot.window():
-                    save_shot(self.bot, self.text)
-                self.bot.trace.flush()
-                path = trace.report(self.cfg)
-                self.note("Report ready: %s. Find it under Files → reports." % path.name)
-                if show:
-                    subprocess.Popen('explorer /select,"%s"' % path)
-            except Exception as e:
-                bg.log("WARN report_failed type=%s" % type(e).__name__)
-                self.note("The report could not be created (%s)." % type(e).__name__)
-            finally:
-                self.reporting = False
-        threading.Thread(target=work, daemon=True).start()
-
     def note(self, text):
         """Message that stays visible even when background mode is on."""
         if self.cfg["bg_on"]:
@@ -2036,14 +1850,13 @@ class App:
         self.next = None
         try:
             self._tick()
-        except Exception as e:
-            if not self.closed:
-                bg.log("WARN tick_failed type=%s msg=\"%s\"" % (type(e).__name__, e))
+        except Exception:
+            pass
         if not self.closed:
             self.next = self.root.after(25, self.tick)
 
     def _tick(self):
-        for vk, action in ((VK_F1, self.toggle), (VK_F7, self.report), (VK_F8, self.close)):
+        for vk, action in ((VK_F1, self.toggle), (VK_F8, self.close)):
             down = bool(user32.GetAsyncKeyState(vk) & 0x8000)
             pressed = down and not self.keys[vk]
             self.keys[vk] = down
@@ -2127,7 +1940,6 @@ if __name__ == "__main__":
         if where is None:                        # normal sign-in, not the second session
             sys.exit(0)
         bg.WORKER = True
-        bg.log("worker_up session=%s" % bg.session_of(os.getpid()))
         bg.Worker(Hidden(), where).loop()
         sys.exit(0)
     if len(sys.argv) == 4 and sys.argv[1] == "--selftest":

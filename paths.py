@@ -1,4 +1,4 @@
-"""Where things live. Everything personal (settings, logs, diagnostic pictures, reports) is kept outside the program
+"""Where things live. Everything personal (settings, learned rods) is kept outside the program
 folder, in %LOCALAPPDATA%\\Benz Fisch Macro English."""
 import os
 import shutil

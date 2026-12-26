@@ -210,7 +210,6 @@ class Meteor(Game):
     def __init__(self, *a):
         super().__init__(*a)
         self.seen, self.spot, self.width, self.bar = -9.0, None, 0, None
-        self.note = None     # what happened last, for the log
         self.fresh()
 
     def fresh(self):
@@ -228,7 +227,6 @@ class Meteor(Game):
         f = getattr(reader, "frame", None)
         if f is None:
             if self.spot is not None and t - self.seen > 0.35:
-                self.note = {"impact": "over", "pressed": bool(self.clicks)}
                 self.spot = None
                 self.fresh()
             return

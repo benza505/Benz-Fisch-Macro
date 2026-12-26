@@ -2,7 +2,7 @@
 
 It reads the line the game shows after a catch and, when nothing happens for longer, the Roblox message in the middle.
 Everything runs in its own threads and does not slow down the fishing. The webhook link is secret: it is stored
-encrypted in the config and never goes into the log or into messages."""
+encrypted in the config and never goes into messages."""
 import json
 import queue
 import re
@@ -355,8 +355,8 @@ class News:
                     if self.bot.running and time.time() - self.hour["since"] >= 3600:
                         self.say("📊 Last hour", self.summary(self.hour), BLUE)
                         self.hour = self.empty()
-            except Exception as e:               # Discord must never disturb the fishing
-                self.bot.trace.log("DISCORD", error=type(e).__name__)
+            except Exception:               # Discord must never disturb the fishing
+                pass
 
     def band(self, tall=False):
         """(picture, line spacing) or None. Only when Roblox is really in front, otherwise something else would be in the
@@ -415,7 +415,6 @@ class News:
         if got and got[0] != self.trouble:
             self.trouble_at, self.quiet_from = now, self.fish_at
             self.trouble = got[0]
-            self.bot.trace.log("PROBLEM", kind=got[0])
             self.say("⚠️ Macro is stuck", got[1], YELLOW)
 
     def fish(self, reader, good, seconds, strips, begin, fill=None):
@@ -434,10 +433,6 @@ class News:
         if fill:                                 # the progress at the end tells it better than the time in the bar
             good = good if 0.45 < fill < 0.75 else fill >= 0.75
         f, streak = c.best(), c.streak()
-        self.bot.trace.log("CATCH", **({"name": f["name"].replace(" ", "_"), "kg": f["kg"], "chance": f["chance"], "votes": f["votes"]}
-                                      if f else {"read": "no"}), looks=c.looks, streak_end=streak)
-        if not f and good and c.last is not None:
-            self.bot.trace.picture("catch_nothing", c.last, 4)
         if streak is not None:
             f = None                             # the game says so itself: lost
         elif not f and not good and seconds < 1.5:
@@ -521,6 +516,4 @@ class News:
             why = self.post(s[0], *job)
             if why == "gone":
                 self.dead = s[0]
-            if why:
-                self.bot.trace.log("DISCORD", error="link no longer valid" if why == "gone" else why)
             time.sleep(0.5)

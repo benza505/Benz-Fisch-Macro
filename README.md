@@ -19,7 +19,6 @@ Python is not needed.
 | Key | What it does |
 |---|---|
 | F1 | Start / stop |
-| F7 | Save a report (log and pictures) to find problems |
 | F8 | Exit |
 
 ## Features
@@ -33,7 +32,7 @@ Python is not needed.
 - **Discord messages** (optional): rare catches, lost fish, problems and an hourly summary through your own webhook
 - **Background mode** (optional): Roblox runs in a second Windows session in its own window while you use the PC normally
 
-Some rods and minigames have only been tested with recordings so far. Reports are welcome.
+Some rods and minigames have only been tested with recordings so far. Feedback is welcome.
 
 ## Requirements
 
@@ -43,9 +42,11 @@ Some rods and minigames have only been tested with recordings so far. Reports ar
 ## Privacy and safety
 
 - There is **no automatic updater**, no telemetry and no account.
+- The macro **keeps no logs and saves no pictures**. It looks at the game picture only to find the reel bar and the buttons, and
+  forgets it right away.
 - The only connection to the internet is to Discord, and only if you enter your own webhook link. Links and passwords are stored
-  encrypted by Windows and never go into logs or reports.
-- Settings, logs and reports are in `%LOCALAPPDATA%\Benz Fisch Macro English` ("Files" at the bottom right opens the folder). They
+  encrypted by Windows. Some of the Discord messages contain a picture of the game.
+- Settings and learned rods are in `%LOCALAPPDATA%\Benz Fisch Macro English` ("Files" at the bottom right opens the folder). They
   stay on your PC.
 - Background mode changes a few Windows settings (it allows a second session and may start or turn on Remote Desktop) and needs
   your Windows password for signing in there. It asks before doing so, and **Reset** puts the settings back. If you do not use
@@ -82,7 +83,7 @@ python build.py
 | `background.py` | background mode |
 | `discord.py`, `ocr.py` | Discord messages, text recognition |
 | `ui.py`, `scan.py` | interface, scan view |
-| `trace_log.py`, `rods.py`, `paths.py` | logs and reports, learned rods, folders |
+| `rods.py`, `paths.py` | learned rods, folders |
 
 ## License and credits
 
