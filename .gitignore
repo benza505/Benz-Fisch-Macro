@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+release/
+build/
+dist/
+*.spec
+.venv/
+config.json
+*.log

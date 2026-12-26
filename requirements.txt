@@ -1,0 +1,5 @@
+numpy
+opencv-python
+mss>=10.2
+pillow
+httpx==0.28.1
