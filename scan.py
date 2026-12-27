@@ -53,7 +53,7 @@ class Overlay:
         t.attributes("-topmost", True, "-transparentcolor", CLEAR)
         self.c = tk.Canvas(t, bg=CLEAR, highlightthickness=0, bd=0)
         self.c.pack(fill="both", expand=True)
-        self.font = "Segoe UI", -round(15 * scale), "bold"
+        self.sized(scale)
         self.place, self.shown = None, False
         self.u = u = ctypes.WinDLL("user32")
         u.GetParent.argtypes, u.GetParent.restype = [wintypes.HWND], wintypes.HWND
@@ -68,6 +68,9 @@ class Overlay:
             t.deiconify()
             t.update_idletasks()
             self.works = self.protect()
+
+    def sized(self, scale):
+        self.font = "Segoe UI", -round(15 * max(1.0, scale)), "bold"
 
     def protect(self):
         """Let clicks through and hide from screenshots. False = Windows cannot do that."""

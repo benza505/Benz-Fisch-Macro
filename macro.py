@@ -26,6 +26,7 @@ import discord
 import paths
 import scan
 import ui
+import new_release
 from control import Controller
 from paths import DATA, HERE, RES
 from version import VERSION
@@ -1349,6 +1350,7 @@ class App:
         self.bg_seen = 0.0
         self.scan, self.scan_turn = None, 0      # window for the scan view, only when it is needed
         self.setting = False             # setup or reset is running right now
+        self.newer = None                # newer version that is already out
         self.ui = ui.Window("Benz Fisch Macro", RES / "Fish_Macro.ico")
         self.root = self.ui.root
         self.build()
@@ -1358,6 +1360,7 @@ class App:
         self.ui.on_close = self.close
         self.ui.show()
         self.closed = False
+        self.releases = new_release.Watch()
         self.keys = {VK_F1: False, VK_F8: False}
         self.thread = threading.Thread(target=self.bot.loop, daemon=True)
         self.thread.start()
@@ -1419,10 +1422,21 @@ class App:
             x += 76 + b.wide(label, "text") + 56
         self.corner = b.text(1362, 1070, "Files · Version " + VERSION, "sub", ui.ACCENT, "e", (*body, "files"))
         b.click("files", lambda: os.startfile(DATA))
+        if self.newer:
+            self.show_update(self.newer)
+
+    def show_update(self, version):
+        """There is a newer version on GitHub. A click opens the page."""
+        self.newer = version
+        b, t = self.ui.board, ("body", "release")
+        b.text(727, 1070 + self.ui.extra / self.ui.k, "Version %s is out: open GitHub" % version, "sub", ui.ACTIVE, "center", t)
+        b.click("release", lambda: os.startfile(new_release.PAGE))
 
     def pulse(self):
         """Also runs while a dialog is open or tick() is waiting for something."""
         try:
+            if not self.setting and self.ui.rescale(self.build) and self.scan:
+                self.scan.sized(self.ui.dpi / 96)
             self.ui.guard()
         except (OSError, tk.TclError):
             pass
@@ -1872,6 +1886,8 @@ class App:
             # move the window out of the way so that it covers nothing
             self.ui.minimize() if run else self.ui.restore()
             self.was_running = run
+        if self.releases.found and not self.newer:
+            self.show_update(self.releases.found)
         if self.cfg["bg_on"]:
             self.background_tick()
             run = self.outer.busy() or bool(self.bg_state.get("running")) or self.bg_state.get("state") == "starting"

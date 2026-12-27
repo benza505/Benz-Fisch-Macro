@@ -1408,17 +1408,27 @@ DIGITS = np.hsplit(load_asset("digits.png", cv2.IMREAD_GRAYSCALE), 5)   # 1 to 5
 
 
 def selected_slot(img):
+    """Hotbar slot in the hand. If Windows is set to more than 100 %, the hotbar can be larger: then the digit has to be
+        readable too."""
+    found = _slot(img)
+    if found:
+        return found
+    found = _slot(img, 1.7)
+    return found if found and found[0] else None
+
+
+def _slot(img, zoom=1.0):
     """Hotbar slot with a white border = item in hand. Returns (slot number or None, x, y, size), None = nothing in hand.
     """
     h, w = img.shape[:2]
     f = min(h / REF_H, w / REF_W)
-    top, x0 = h - round(130 * max(h / REF_H, 0.85)), round(w * 0.2)
+    top, x0 = max(0, h - round(130 * zoom * max(h / REF_H, 0.85))), round(w * 0.2)
     m = (img[top:, x0:w - x0].min(2) > 195).astype(np.uint8)
     # The hotbar usually has a fixed 68 px, no matter how large the window is
-    lo, hi = round(45 * min(f, 1)) | 1, round(100 * max(h / REF_H, w / REF_W, 0.85))
+    lo, hi = round(45 * min(f, 1)) | 1, round(100 * zoom * max(h / REF_H, w / REF_W, 0.85))
     tall = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((lo, 1), np.uint8))
     n, _, st, _ = cv2.connectedComponentsWithStats(tall, connectivity=8)
-    sides = [q for q in st[1:].tolist() if q[2] <= max(3, 5 * f) and q[3] <= hi]
+    sides = [q for q in st[1:].tolist() if q[2] <= max(3, 5 * f) * zoom and q[3] <= hi]
     found = _framed_slot(img, m, sides, sides, x0, top, lo, hi)
     if found or m.mean() < 0.12:
         return found

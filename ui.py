@@ -239,23 +239,76 @@ class Window:
         root.configure(bg=BACK)
         if ico and ico.exists():
             root.iconbitmap(str(ico))
-        scale = root.winfo_fpixels("1i") / 96
-        self.k = min(0.47 * scale, root.winfo_screenheight() * 0.86 / H, root.winfo_screenwidth() * 0.94 / W)
+        self.ico = ico
+        self.dpi = round(root.winfo_fpixels("1i"))
+        self.k = self.fit(root.winfo_screenwidth(), root.winfo_screenheight())
         have = set(tkfont.families(root))
         semi = "Segoe UI Semibold" if "Segoe UI Semibold" in have else "Segoe UI"
-        self.fonts = {n: tkfont.Font(root, family=f, size=-max(9, round(s * self.k)))
-                      for n, f, s in (("title", semi, 42), ("start", semi, 42), ("head", semi, 36), ("label", semi, 32),
-                                      ("sub", "Segoe UI", 27), ("text", "Segoe UI", 31))}
+        self.sizes = dict(title=42, start=42, head=36, label=32, sub=27, text=31)
+        self.fonts = {n: tkfont.Font(root, family="Segoe UI" if n in ("sub", "text") else semi, size=-max(9, round(s * self.k)))
+                      for n, s in self.sizes.items()}
         self.modal = 0
         self.extra = 0                     # how much taller the status line currently is than in the design
         self.popup = None
         self.front = []                    # open dialogs with their shade: [(shade, dialog), ...]
-        self.board = b = Board(root, self.k, W, H, self.fonts)
-        self.c = b.c
-        self.c.bind("<Button-1>", self._beside)
+        self.on_close = root.destroy
+        self._paper()
         root.bind("<Escape>", lambda e: self._shut())
         root.overrideredirect(True)
-        self._bar(b, title, ico)
+
+    def fit(self, wide, high):
+        """Size of the drawing: follows the Windows scaling, but never larger than the screen."""
+        return min(0.47 * self.dpi / 96, high * 0.86 / H, wide * 0.94 / W)
+
+    def _paper(self):
+        self.board = b = Board(self.root, self.k, W, H, self.fonts)
+        self.c = b.c
+        self.c.bind("<Button-1>", self._beside)
+        self._bar(b, self.root.title(), self.ico)
+
+    def screen(self):
+        """(dpi, x, y, width, height) of the screen the window is on. None = Windows does not tell."""
+        u = ctypes.WinDLL("user32")
+        try:
+            u.GetDpiForWindow.argtypes = [wintypes.HWND]
+            dpi = u.GetDpiForWindow(self.hwnd)
+        except AttributeError:                                      # before Windows 10 version 1607
+            return None
+        u.MonitorFromWindow.argtypes, u.MonitorFromWindow.restype = [wintypes.HWND, wintypes.DWORD], wintypes.HMONITOR
+        u.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.c_void_p]
+        info = (wintypes.DWORD * 10)(40)
+        if not dpi or not u.GetMonitorInfoW(u.MonitorFromWindow(self.hwnd, 2), info):
+            return None
+        a, b, c, d = ctypes.cast(info, ctypes.POINTER(ctypes.c_long * 10)).contents[1:5]
+        return dpi, a, b, c - a, d - b
+
+    def rescale(self, build):
+        """Different Windows scaling or resolution, or dragged to another screen: draw everything in the new
+                size. build draws the content. True = something has changed."""
+        if self.front or self.modal or self.popup or self.small() or ctypes.windll.user32.GetAsyncKeyState(1) & 0x8000:
+            return False                                            # not while dragging or during a question
+        now = self.screen()
+        if now is None:
+            return False
+        dpi, x, y, wide, high = now
+        self.dpi, was = dpi, self.dpi
+        k = self.fit(wide, high)
+        if dpi == was and abs(k / self.k - 1) < 0.02:
+            return False
+        self.k = k
+        for n, s in self.sizes.items():
+            self.fonts[n].configure(size=-max(9, round(s * k)))
+        old, close, self.extra, self.shown = self.c, self.on_close, 0, None
+        old.destroy()
+        self._paper()
+        self.on_close = close
+        build()
+        self.frame = self.c.create_rectangle(0, 0, 1, 1, outline=EDGE)
+        self._size()
+        w, h = round(W * k), round(H * k)
+        r = self.root
+        r.geometry("+%d+%d" % (max(x, min(r.winfo_x(), x + wide - w)), max(y, min(r.winfo_y(), y + high - h))))
+        return True
 
     def _bar(self, b, title, ico):
         c = b.c
@@ -279,7 +332,6 @@ class Window:
             b.click(tag, act, lambda on, t=tag, n=name: c.itemconfig(
                 t + "_b", fill=(RED if n == "close" else HOVER) if on else BACK))
         b.line(0, W, 83)
-        self.on_close = self.root.destroy
 
     def _grab(self, e):
         self.at = e.x_root - self.root.winfo_x(), e.y_root - self.root.winfo_y()

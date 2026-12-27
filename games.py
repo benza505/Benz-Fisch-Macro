@@ -194,10 +194,13 @@ class Arrows(Game):
 
 
 class Meteor(Game):
-    """Oppressor: a black ball hangs from a line at the top, which ends in the frame with the "!" on the reel bar. The
-    frame shrinks, lights up, and the ball shoots down. Once it covers the frame it is about to hit: exactly then the
-    right mouse button must be pressed, and the bar must be there. About 0.12 s later it is too late. Earlier does
-    nothing."""
+    """Oppressor: a black ball hangs on a line at the top, the line ends in the frame with the "!" on the reel bar. The
+    frame shrinks,
+        lights up, and the ball shoots down. When it covers the frame, it is about to hit: exactly then the right
+    mouse button has to
+        be pressed, and the bar has to be there. About 0.12 s later it is too late. Pressing earlier does nothing.
+        Sometimes it bounces off, rises and hits again somewhere else, without a frame and without a "!" (Rebound).
+    """
     EVERY = 0.0
     EARLY = 0.2              # how long before the end the bar should be there
     # width of the frame and time until it is too late, from the recordings
@@ -210,6 +213,7 @@ class Meteor(Game):
     def __init__(self, *a):
         super().__init__(*a)
         self.seen, self.spot, self.width, self.bar = -9.0, None, 0, None
+        self.back = None     # follows the ball when it bounces off
         self.fresh()
 
     def fresh(self):
@@ -221,6 +225,14 @@ class Meteor(Game):
         self.goals = []
         if self.spot is not None and t < self.impact:
             self.goals = [Goal(self.spot / TRACK_W, max(t + 0.01, self.impact - self.EARLY), True, "Meteor")]
+        elif self.spot is not None and self.back is None and t > self.impact + 0.12:
+            self.back = Rebound(self, self.impact)
+        elif self.back is not None:
+            self.back.look(t, grab)
+            if t > self.back.end:
+                self.back = None
+            elif self.back.spot is not None and t < self.back.impact + 0.05:
+                self.goals = [Goal(self.back.spot / TRACK_W, max(t + 0.01, self.back.impact - self.back.EARLY), True, "Meteor")]
         return self.goals
 
     def find(self, t, grab, reader):
@@ -233,6 +245,7 @@ class Meteor(Game):
         x, wide = (f[0] + f[1]) / 2, f[1] - f[0]
         if self.spot is None or abs(x - self.spot) > 14 or wide > self.width + 25:       # a new one
             self.fresh()
+            self.back = None
         self.spot, self.width, self.seen = x, wide, t
         # At the end the width hardly changes: average over several pictures
         self.ends = [e for e in self.ends if t - e[0] < 0.3] + [(t, t + float(np.interp(wide, self.WIDE, self.LEFT)))]
@@ -242,10 +255,12 @@ class Meteor(Game):
 
     def press(self, t, r):
         """Right-click now?"""
-        if self.spot is None:
-            return False
         if r is not None and r.left is not None:
             self.bar = t, r.left, r.right
+        if self.back is not None:
+            return self.back.press(t, self.bar)
+        if self.spot is None:
+            return False
         left = self.impact - t
         if self.clicks:
             if len(self.clicks) > 1 or t - self.clicks[0] < self.AGAIN:
@@ -258,6 +273,97 @@ class Meteor(Game):
             if self.bar is None or t - self.bar[0] > 0.3 or not self.bar[1] - 0.02 <= x <= self.bar[2] + 0.02:
                 return False
         self.clicks.append(t)
+        return True
+
+
+class Rebound:
+    """The ball after bouncing off: it rises, slows down and falls again. Its path tells where and when it hits."""
+    K = 0.125                # how much the picture is scaled down
+    FALL = 3220.0            # downward acceleration, from the recording
+    LAND = 60.0              # at this height it hits the bar
+    SOON, LONG = 0.6, 2.4    # it does not come back earlier or later than this after the first hit
+    EARLY = 0.32             # the bar should be there this long before
+    CLICKS = 0.1, 0.05, 0.0, -0.05             # press this long before the hit, extra clicks do no harm
+    NEAR = 22                # this is how well the path has to fit
+
+    def __init__(self, game, since):
+        self.box, self.top, self.since = game.box, game.top, since
+        self.want = round((TRACK_W + 2 * game.SIDE) * self.K), round((game.top - game.BELOW) * self.K)
+        self.side = game.SIDE
+        self.end = since + self.LONG
+        self.next, self.turn = 0.0, 0
+        self.path = []       # (picture, time, x, height above the reel bar)
+        self.spot, self.impact, self.clicks = None, 0.0, 0
+        yy, xx = np.mgrid[-15:16, -15:16]
+        d = np.hypot(xx, yy)
+        self.inside, self.around = ((m / m.sum()).astype(np.float32) for m in (d <= 8.5, (d > 11.5) & (d <= 14.5)))
+
+    def look(self, t, grab):
+        if t < self.next or self.clicks:
+            return
+        self.next, self.turn = t + 0.025, self.turn + 1
+        for x, y in self.balls(resize_to(grab(self.box), *self.want)):
+            up = self.top - y / self.K
+            if up > 90:
+                self.path.append((self.turn, t, x / self.K - self.side, up))
+        self.path = self.path[-90:]
+        got = self.course()
+        if got and self.since + self.SOON < got[1] < self.end:
+            self.spot, self.impact = min(TRACK_W, max(0.0, got[0])), got[1]
+            self.end = max(self.end, self.impact + 0.3)
+
+    def balls(self, img):
+        """Black discs with a brighter rim, three at most: [(x, y), ...]"""
+        g = img.max(2).astype(np.float32)
+        a = cv2.filter2D(g, -1, self.inside)
+        v, out = np.where(a < 40, cv2.filter2D(g, -1, self.around) - a, 0), []
+        for _ in range(3):
+            _, m, _, (x, y) = cv2.minMaxLoc(v)
+            if m < 6:
+                break
+            out.append((x + 0.5, y + 0.5))
+            v[max(0, y - 10):y + 11, max(0, x - 10):x + 11] = 0
+        return out
+
+    def course(self):
+        """The path that fits most of the spots: (x, time) of the hit."""
+        if len(self.path) < 5:
+            return None
+        n, t, x, h = np.array(self.path).T
+        t0 = t[-1]
+        t = t - t0
+        flat, best, keep = h + self.FALL / 2 * t * t, 4, None       # without gravity the path is straight
+        for j in range(len(t) - 1, max(-1, len(t) - 10), -1):
+            for i in range(j):
+                d = t[j] - t[i]
+                if not 0.08 < d < 0.8 or abs(x[j] - x[i]) > 700 * d:
+                    continue
+                ok = ((abs(flat[i] + (flat[j] - flat[i]) / d * (t - t[i]) - flat) < self.NEAR)
+                      & (abs(x[i] + (x[j] - x[i]) / d * (t - t[i]) - x) < self.NEAR))
+                if ok.sum() > best and np.ptp(h[ok]) > 80:          # what does not move is not a ball
+                    best, keep = ok.sum(), ok
+        if keep is None or len(set(n[keep])) < 5:
+            return None
+        t, x, h, flat = t[keep], x[keep], h[keep], flat[keep]
+        g = self.FALL
+        v, c = np.polyfit(t, flat, 1)
+        if np.ptp(t) > 0.5 and len(t) > 9:                          # seen for long enough: measure the acceleration itself
+            a, v2, c2 = np.polyfit(t, h, 2)
+            if 0.8 < -2 * a / g < 1.25:
+                g, v, c = -2 * a, v2, c2
+        root = v * v + 2 * g * (c - self.LAND)
+        if root < 0:
+            return None
+        s = (v + root ** 0.5) / g
+        return float(np.polyval(np.polyfit(t, x, 1), s)), float(t0 + s)
+
+    def press(self, t, bar):
+        if self.spot is None or self.clicks >= len(self.CLICKS) or t < self.impact - self.CLICKS[self.clicks]:
+            return False
+        x = self.spot / TRACK_W
+        if t > self.impact + 0.1 or bar is None or t - bar[0] > 0.3 or not bar[1] - 0.02 <= x <= bar[2] + 0.02:
+            return False
+        self.clicks += 1
         return True
 
 

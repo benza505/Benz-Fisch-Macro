@@ -41,10 +41,12 @@ Some rods and minigames have only been tested with recordings so far. Feedback i
 
 ## Privacy and safety
 
-- There is **no automatic updater**, no telemetry and no account.
+- There is **no automatic updater**, no telemetry and no account. If a newer version is on GitHub, the window shows a hint, and a
+  click opens this page in your browser. Nothing is downloaded or installed by itself.
 - The macro **keeps no logs and saves no pictures**. It looks at the game picture only to find the reel bar and the buttons, and
   forgets it right away.
-- The only connection to the internet is to Discord, and only if you enter your own webhook link. Links and passwords are stored
+- There are only two connections to the internet: to GitHub, to ask for the number of the newest version (at the start and every
+  six hours, nothing about you is sent), and to Discord, only if you enter your own webhook link. Links and passwords are stored
   encrypted by Windows. Some of the Discord messages contain a picture of the game.
 - Settings and learned rods are in `%LOCALAPPDATA%\Benz Fisch Macro English` ("Files" at the bottom right opens the folder). They
   stay on your PC.

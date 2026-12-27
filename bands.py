@@ -231,19 +231,36 @@ class Oppressor(BandReader):
     def reset(self):
         super().reset()
         self.frame, self.glow = None, 0.0        # frame around the "!": left, right; how brightly it glows inside
+        self.lift, self.sure = 0, 0              # how many rows lower than usual it is, and how often it was there
 
     def _frame(self, img):
-        """The white frame that is about to be hit. Only its corners are white."""
+        """The white frame that is about to be hit. Only its corners are white. Depending on the resolution and the
+        ground behind
+                the bar, its height is measured a little differently, so the frame is also searched for above and
+        below."""
         w = img.min(2) > 195
-        x = np.flatnonzero(np.minimum(w[41:47].max(0), w[103:109].max(0)))
+        many = w.sum(1) > 15
+        for d in sorted(range(-24, 25, 2), key=lambda d: abs(d - self.lift)):
+            if self.sure > 7 and abs(d - self.lift) > 2:
+                break                        # the height is settled, anything white elsewhere is not a frame
+            if many[41 + d:47 + d].any() and many[103 + d:109 + d].any():
+                f = self._corners(img, w, d)
+                if f:
+                    self.lift, self.sure = d, self.sure + 1 if abs(d - self.lift) < 3 else 1
+                    return f
+        return None
+
+    def _corners(self, img, w, d):
+        x = np.flatnonzero(np.minimum(w[41 + d:47 + d].max(0), w[103 + d:109 + d].max(0)))
         if len(x) < 16 or not 56 < x[-1] - x[0] < 205:
             return None
         a, b = int(x[0]), int(x[-1])
         mid, far = (a + b) // 2, max(0, min(12, (b - a) // 2 - 34))
         rim = np.r_[a:a + 5, b - 4:b + 1]
-        if np.isin(np.arange(mid - far, mid + far), x).any() or w[42:52, rim].mean() < 0.5 or w[98:108, rim].mean() < 0.5:
+        if (np.isin(np.arange(mid - far, mid + far), x).any() or w[42 + d:52 + d, rim].mean() < 0.5
+                or w[98 + d:108 + d, rim].mean() < 0.5 or w[71 + d:79 + d, rim].mean() > 0.3):      # it is open in between
             return None
-        inner = np.concatenate([img[50:56, mid - 26:mid - 16], img[50:56, mid + 17:mid + 27]], 1)
+        inner = np.concatenate([img[50 + d:56 + d, mid - 26:mid - 16], img[50 + d:56 + d, mid + 17:mid + 27]], 1)
         self.glow = float(np.median(inner[..., 2]))
         return a, b
 
