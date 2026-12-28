@@ -25,9 +25,10 @@ Python is not needed.
 
 - Works at any resolution, windowed or full screen, also on slow PCs with 15 to 30 FPS
 - Finds the reel bar by its shape, so changed colours, glowing effects and slashes are no problem
-- 19 rods with a special reel bar or minigame can be selected, others are detected automatically
+- 20 rods with a special reel bar or minigame can be selected, others are detected automatically
 - Plays the minigames of the Blackfairy Rod, Pinion's Aria, Oppressor and others
-- Dodges the attacks of bosses while reeling (Helios Sunray, The Olympian Devil), only tested with a recording so far
+- Tries to dodge the attacks of bosses while reeling (Helios Sunray, The Olympian Devil). Only tested with a recording so far:
+  catching bosses with the macro is **not guaranteed**
 - Random cast power, or speed mode for good PCs
 - **Scan view**: shows in the game what the macro sees
 - **Discord messages** (optional): rare catches, lost fish, problems and an hourly summary through your own webhook
