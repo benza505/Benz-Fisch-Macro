@@ -8,8 +8,8 @@ Roblox, does not inject anything and does not modify any game files.
 
 ## Download
 
-Get the ZIP from the [Releases](../../releases/latest) page, extract **the whole ZIP** and start `Benz Fisch Macro.exe` in the folder
-`Benz Fisch Macro`. The EXE needs the folder `_internal` next to it, so do not move it out alone. Python is not needed.
+Get the ZIP from the [Releases](../../releases/latest) page, extract it to its own folder and start `Benz Fisch Macro.exe`.
+Python is not needed.
 
 ## How to use
 
@@ -58,7 +58,7 @@ Some rods and minigames have only been tested with recordings so far. Feedback i
 
 ### My antivirus shows a warning
 
-The EXE is not signed (a certificate costs money) and is built with PyInstaller, which ships Python along with the program. Some virus
+The EXE is not signed (a certificate costs money) and is built with PyInstaller, which packs Python into one file. Some virus
 scanners flag such programs in general. You do not have to trust the EXE: all of the source code is here, and you can run or
 build it yourself. Every release lists the SHA-256 of the files, so you can check that your download is unchanged.
 
@@ -76,7 +76,7 @@ pip install -r requirements.txt
 python macro.py
 ```
 
-Build the program folder and the ZIP:
+Build the EXE and the ZIP:
 
 ```
 pip install pyinstaller

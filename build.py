@@ -1,4 +1,4 @@
-"""Builds the program folder and the finished ZIP.
+"""Builds the EXE and the finished ZIP.
 
     pip install -r requirements.txt pyinstaller
     python build.py            -> release/Benz_Fisch_Macro_<version>_Windows.zip
@@ -30,38 +30,28 @@ INFO = """VSVersionInfo(
         VarFileInfo([VarStruct("Translation", [1033, 1200])])])
 """
 
-# A folder, not one EXE: nothing has to unpack itself at every start, and everybody can see what is inside.
-# The macro never uses video or AVIF, they only make it bigger.
-SPEC = """a = Analysis([{script!r}], pathex=[{src!r}], datas={datas!r}, hiddenimports={hidden!r},
-             excludes=["PIL._avif", "PIL.AvifImagePlugin", "yaml"])
-a.binaries = [b for b in a.binaries if "videoio_ffmpeg" not in b[0]]
-exe = EXE(PYZ(a.pure), a.scripts, exclude_binaries=True, name={name!r}, icon={icon!r}, version={info!r}, console=False, upx=False)
-COLLECT(exe, a.binaries, a.datas, name={name!r}, upx=False)
-"""
-
 
 def main():
-    data = [(str(ME / f), ".") for f in ("Fish_Macro.ico", "shake.png", "digits.png", "fish.txt", "LICENSE", "ORIGIN.md")]
-    data += [(str(ME / "rod_images"), "rod_images")]
+    data = [x for f in ("Fish_Macro.ico", "shake.png", "digits.png", "fish.txt", "LICENSE", "ORIGIN.md")
+            for x in ("--add-data", "%s;." % (ME / f))] + ["--add-data", "%s;rod_images" % (ME / "rod_images")]
     work = Path(tempfile.mkdtemp(prefix="fisch-build-"))
     try:
+        # Plain PyInstaller call on purpose: with a .spec file that leaves out ffmpeg and AVIF, and also as a folder,
+        # Microsoft Defender reported a false alarm (0.0.31 to 0.0.33).
         info = work / "info.txt"
         info.write_text(INFO.format(name=NAME, version=VERSION, v=", ".join(VERSION.split("."))), "utf-8")
-        spec = work / "macro.spec"
-        spec.write_text(SPEC.format(script=str(ME / "macro.py"), src=str(ME), datas=data, hidden=["PIL._tkinter_finder"], name=NAME,
-                                    icon=str(ME / "Fish_Macro.ico"), info=str(info)), "utf-8")
-        subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--log-level", "ERROR",
-                        "--distpath", str(work / "dist"), "--workpath", str(work / "build"), str(spec)], check=True)
-        app = work / "dist" / NAME
-        exe = app / (NAME + ".exe")
-        for f in ("LICENSE", "ORIGIN.md"):
-            shutil.copy(ME / f, app)
+        subprocess.run([
+            sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onefile", "--noconsole", "--noupx",
+            "--log-level", "ERROR", "--name", NAME, "--icon", str(ME / "Fish_Macro.ico"), "--version-file", str(info),
+            "--distpath", str(work / "dist"), "--workpath", str(work / "build"), "--specpath", str(work),
+            *data, "--hidden-import", "PIL._tkinter_finder", str(ME / "macro.py")], check=True)
+        exe = work / "dist" / (NAME + ".exe")
         out = ME / "release"
         out.mkdir(exist_ok=True)
         target = out / ("Benz_Fisch_Macro_%s_Windows.zip" % VERSION)
-        with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:       # only what was just built: nothing personal can get in
-            for f in sorted(app.rglob("*")):
-                z.write(f, f.relative_to(app.parent))
+        with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:       # only these files: nothing personal can get in
+            for f in (exe, ME / "LICENSE", ME / "ORIGIN.md"):
+                z.write(f, f.name)
         for f in (exe, target):
             print(hashlib.sha256(f.read_bytes()).hexdigest(), f.name)
         print("%s %.1f MB" % (target, target.stat().st_size / 1024 ** 2))
