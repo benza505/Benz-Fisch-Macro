@@ -4,17 +4,22 @@ Every game reports the next goals with look(). A goal has a position on the reel
 whether it matters more than the fish. The controller steers the bar so that both are inside if possible.
 
 Positions in units of the reel bar (1036 wide), measured upwards from its middle."""
+from itertools import permutations
+
 import cv2
 import numpy as np
 
 from vision import TRACK_W, load_asset, resize_to
 
 NOTES, GIFTS, ARROWS, METEOR = "Pinion's Aria", "Santa's Miracle Rod", "Halibut Harpoon", "Oppressor"
+SHAPES = "Noiseform Rod"
 
 
 class Goal:
-    def __init__(self, x, when, must, name):
+    def __init__(self, x, when, must, name, stay=False):
         self.x, self.when, self.must, self.name = x, when, must, name
+        self.stay = stay         # True: the bar has to be there all the time from now until when
+        self.brake = False       # True: when setting off, allow for the bar possibly still rolling away
 
 
 class Game:
@@ -202,43 +207,56 @@ class Meteor(Game):
         Sometimes it bounces off, rises and hits again somewhere else, without a frame and without a "!" (Rebound).
     """
     EVERY = 0.0
-    EARLY = 0.2              # how long before the end the bar should be there
+    AFTER = 0.15             # how long the bar stays there after the impact. If it leaves earlier, even a
+                             # correct click counts as a miss (seen in the game)
     # width of the frame and time until it is too late, from the recordings
     WIDE = 66, 69, 73, 79, 87, 95, 107, 119, 133, 149, 167, 187, 191
     LEFT = 0.15, 0.27, 0.37, 0.47, 0.57, 0.67, 0.77, 0.87, 0.97, 1.07, 1.17, 1.27, 1.45
-    COVER = 0.18             # earlier than this it is not the ball that covers the frame
-    LAST = 0.085             # press at this time before the end at the latest, even if the ball was not visible
-    AGAIN = 0.055            # second click to be safe, extra ones do no harm
+    COVER = 0.16             # earlier than this it is not the ball that covers the frame
+    LAST = 0.11              # press at this time before the end at the latest, even if the ball was not visible
+    AGAIN, MOST = 0.06, 3    # more clicks to be safe until the impact, none after the hit
+    SHRINK = 80, 185         # in between the width gives the exact time, before that the frame stands still, after that it hardly changes
 
     def __init__(self, *a):
         super().__init__(*a)
         self.seen, self.spot, self.width, self.bar = -9.0, None, 0, None
+        self.clear = None    # the bar when the frame was last clearly visible
         self.back = None     # follows the ball when it bounces off
+        self.tone = None     # converts the picture if the colours are changed
+        self.stay = None     # (spot, until when the bar has to stay there)
+        self.aside = False   # is the mouse pointer already out of the way of the chain?
         self.fresh()
 
     def fresh(self):
         self.bright, self.clicks, self.ends, self.impact = None, [], [], 0.0
+        self.good = []       # times taken from the pictures in which it shrinks evenly
+        self.hit = False     # the bar flashed: parried
+        self.dim = None      # how bright it was inside the frame while it was still wide
 
     def look(self, t, grab, reader, cost=0.0):
         """Every picture counts, and the bar stays there until the impact, even when the ball covers everything."""
         self.find(t, grab, reader)
         self.goals = []
-        if self.spot is not None and t < self.impact:
-            self.goals = [Goal(self.spot / TRACK_W, max(t + 0.01, self.impact - self.EARLY), True, "Meteor")]
-        elif self.spot is not None and self.back is None and t > self.impact + 0.12:
-            self.back = Rebound(self, self.impact)
-        elif self.back is not None:
+        if self.spot is not None:
+            if self.back is None and t > self.impact + 0.12:
+                self.back = Rebound(self, self.impact)
+            self.stay = self.spot, self.impact + self.AFTER
+        if self.back is not None:
             self.back.look(t, grab)
             if t > self.back.end:
                 self.back = None
-            elif self.back.spot is not None and t < self.back.impact + 0.05:
-                self.goals = [Goal(self.back.spot / TRACK_W, max(t + 0.01, self.back.impact - self.back.EARLY), True, "Meteor")]
+            elif self.back.spot is not None and t < self.back.impact + self.AFTER:
+                self.stay = self.back.spot, self.back.impact + self.AFTER
+        if self.stay is not None and t < self.stay[1]:
+            self.goals = [Goal(self.stay[0] / TRACK_W, self.stay[1], True, "Meteor", True)]
         return self.goals
 
     def find(self, t, grab, reader):
-        f = getattr(reader, "frame", None)
+        self.hit = self.hit or bool(self.clicks) and getattr(reader, "flash", False)       # parried
+        f, self.tone = getattr(reader, "frame", None), getattr(reader, "tone", None)
         if f is None:
-            if self.spot is not None and t - self.seen > 0.35:
+            # Small windows, something white next to it: the frame can be gone for long. A certain one counts until the impact
+            if self.spot is not None and t - self.seen > 0.35 and (not self.steady() or t > self.impact + 0.22):
                 self.spot = None
                 self.fresh()
             return
@@ -249,28 +267,40 @@ class Meteor(Game):
         self.spot, self.width, self.seen = x, wide, t
         # At the end the width hardly changes: average over several pictures
         self.ends = [e for e in self.ends if t - e[0] < 0.3] + [(t, t + float(np.interp(wide, self.WIDE, self.LEFT)))]
-        self.impact = float(np.median([e[1] for e in self.ends]))
-        if wide < 90 and reader.glow > 138:
+        if self.SHRINK[0] < wide < self.SHRINK[1]:
+            self.good.append(self.ends[-1])
+        self.impact = float(np.median([e[1] for e in (self.good if self.steady() else self.ends)]))
+        if wide > 110:
+            self.dim = reader.glow
+        if wide < 90 and (reader.glow > 138 or self.dim is not None and reader.glow > self.dim + 45):
             self.bright = self.bright or t
+
+    def steady(self):
+        """Has it been shrinking evenly for long enough? Hits on the fish look like a frame only for a moment."""
+        return (len(self.good) > 4 and self.good[-1][0] - self.good[0][0] > 0.25
+                and np.ptp(np.percentile([e[1] for e in self.good], (15, 85))) < 0.12)
 
     def press(self, t, r):
         """Right-click now?"""
         if r is not None and r.left is not None:
             self.bar = t, r.left, r.right
+            if self.spot is not None and self.seen >= t - 0.005:
+                self.clear = self.bar
         if self.back is not None:
             return self.back.press(t, self.bar)
         if self.spot is None:
             return False
         left = self.impact - t
         if self.clicks:
-            if len(self.clicks) > 1 or t - self.clicks[0] < self.AGAIN:
+            if self.hit or len(self.clicks) >= self.MOST or left < -0.03 or t - self.clicks[-1] < self.AGAIN:
                 return False
         else:
-            covered = self.bright is not None and self.seen < t and left < self.COVER
+            covered = self.bright is not None and 0 < t - self.seen < 0.12 and left < self.COVER
             if left < -0.05 or not covered and left > self.LAST:
                 return False
             x = self.spot / TRACK_W
-            if self.bar is None or t - self.bar[0] > 0.3 or not self.bar[1] - 0.02 <= x <= self.bar[2] + 0.02:
+            # the ball often covers an edge of the bar too: then it counts where the bar was just before
+            if not any(b and t - b[0] < 0.3 and b[1] - 0.02 <= x <= b[2] + 0.02 for b in (self.bar, self.clear)):
                 return False
         self.clicks.append(t)
         return True
@@ -282,12 +312,11 @@ class Rebound:
     FALL = 3220.0            # downward acceleration, from the recording
     LAND = 60.0              # at this height it hits the bar
     SOON, LONG = 0.6, 2.4    # it does not come back earlier or later than this after the first hit
-    EARLY = 0.32             # the bar should be there this long before
     CLICKS = 0.1, 0.05, 0.0, -0.05             # press this long before the hit, extra clicks do no harm
     NEAR = 22                # this is how well the path has to fit
 
     def __init__(self, game, since):
-        self.box, self.top, self.since = game.box, game.top, since
+        self.box, self.top, self.since, self.tone = game.box, game.top, since, game.tone
         self.want = round((TRACK_W + 2 * game.SIDE) * self.K), round((game.top - game.BELOW) * self.K)
         self.side = game.SIDE
         self.end = since + self.LONG
@@ -302,7 +331,8 @@ class Rebound:
         if t < self.next or self.clicks:
             return
         self.next, self.turn = t + 0.025, self.turn + 1
-        for x, y in self.balls(resize_to(grab(self.box), *self.want)):
+        img = resize_to(grab(self.box), *self.want)
+        for x, y in self.balls(img if self.tone is None else self.tone(img)):
             up = self.top - y / self.K
             if up > 90:
                 self.path.append((self.turn, t, x / self.K - self.side, up))
@@ -367,4 +397,131 @@ class Rebound:
         return True
 
 
-GAMES = {NOTES: Notes, GIFTS: Gifts, ARROWS: Arrows, METEOR: Meteor}
+class Shapes(Game):
+    """Noiseform Rod: a shape (square, circle or triangle) flashes three times in the middle of the screen. After that
+    all three lie
+        on the reel bar, and about 2.1 s later beams strike there. The bar then has to be on the shape from before:
+    that gives
+        20 % progress, a wrong one means no control for a moment.
+        The yellow arrows that fall in between always land on the fish. For those the bar only has to stay with it.
+    """
+    EVERY = 0.04
+    WAIT = 2.1               # from the fields to the beams
+    NAMES = "Square", "Circle", "Triangle"
+    SIZE = 64                # the picture of the middle is made this small, the shape is then 32 wide
+    forms = {}
+
+    def __init__(self, w, h, scale, cy):
+        super().__init__(w, h, scale, cy)
+        # the shape is in the middle of the screen, a little lower because of the Roblox bar at the top. It is 375 units wide
+        n, y = 375 * scale, 0.53 * h
+        self.mid = max(0, round(w / 2 - n)), max(0, round(y - n)), min(w, round(w / 2 + n)), min(h, round(y + n))
+        self.note, self.past, self.flash_t, self.clear_t = None, None, -9.0, -9.0
+        self.votes = [0.0] * 3
+        self.start = None        # since when the fields have been there
+        self.spots = []          # [position, how often seen, score for each shape, since when]
+
+    @classmethod
+    def shape(cls, i, size):
+        """Outline of a shape, white on black."""
+        if (i, size) not in cls.forms:
+            z = 8 * size
+            p = np.zeros((round(z * 1.25),) * 2, np.uint8)
+            c, r = p.shape[0] / 2, z / 2
+            if i == 0:
+                cv2.rectangle(p, (round(c - r), round(c - r)), (round(c + r), round(c + r)), 255, -1)
+            elif i == 1:
+                cv2.circle(p, (round(c), round(c)), round(r), 255, -1)
+            else:
+                cv2.fillConvexPoly(p, np.int32([(c, c - r), (c + 1.04 * r, c + 0.96 * r), (c - 1.04 * r, c + 0.96 * r)]), 255)
+            cls.forms[i, size] = cv2.resize(p, None, fx=1 / 8, fy=1 / 8, interpolation=cv2.INTER_AREA)
+        return cls.forms[i, size]
+
+    def look(self, t, grab, reader, cost=0.0):
+        super().look(t, grab, reader, cost)
+        if self.start is not None:
+            x = self.choice(t)
+            impact = self.start + self.WAIT
+            if t > impact + 0.2:
+                self.note = {"what": "Shape", "form": self.NAMES[int(np.argmax(self.votes))], "spot": x}
+                self.start, self.spots, self.votes, self.goals, self.clear_t = None, [], [0.0] * 3, [], t
+            elif x is not None:
+                # leave the fish only as late as necessary, then stay there until after the impact
+                late = t > impact - 0.8
+                self.goals = [Goal(x / TRACK_W, impact + (0.12 if late else -0.6), True, "Shape", late)]
+                self.goals[0].brake = True
+        return self.goals
+
+    def find(self, t, grab, reader):
+        if self.start is None:
+            self.flash(t, grab)
+        if t - self.flash_t < 1.5 or self.start is not None:
+            self.fields(t, reader)
+
+    def flash(self, t, grab):
+        """What changed from one look to the next looks exactly like the shape when it flashes."""
+        img = resize_to(grab(self.mid), self.SIZE, self.SIZE).astype(np.int16)
+        past, self.past = self.past, (t, img)
+        if past is None or past[1].shape != img.shape or t - past[0] > 0.4:
+            return
+        d = np.clip(np.abs(img - past[1]).sum(2), 0, 90).astype(np.uint8)
+        if d.mean() < 8 or d.min(0).max() > 60:          # nothing new, or the whole picture is different
+            return
+        got = []
+        for i in range(3):
+            got.append(max(cv2.matchTemplate(d, self.shape(i, s), cv2.TM_CCOEFF_NORMED)[2:-2, 2:-2].max() for s in (28, 32, 36)))
+        best = int(np.argmax(got))
+        if got[best] < 0.62 or got[best] < sorted(got)[1] + 0.05:
+            return
+        if t - self.flash_t > 1.5:
+            self.votes = [0.0] * 3
+        self.flash_t = t
+        for i in range(3):
+            self.votes[i] += float(got[i])
+
+    def fields(self, t, reader):
+        """The white symbols on the reel bar. Count over several frames: fish and arrow sometimes cover them."""
+        img = getattr(reader, "seen", None)
+        if img is None:
+            return
+        white = np.clip(img[56:94].min(2), 0, 255).astype(np.uint8)
+        got = np.stack([cv2.matchTemplate(white, self.shape(i, 25), cv2.TM_CCOEFF_NORMED).max(0) for i in range(3)])
+        off, top, hits = self.shape(0, 25).shape[1] / 2, got.max(0), 0
+        for _ in range(3):
+            i = int(np.argmax(top))
+            if top[i] < 0.68:
+                break
+            top[max(0, i - 60):i + 61] = 0
+            x, hits = i + off, hits + 1
+            p = next((q for q in self.spots if abs(q[0] - x) < 9), None)
+            if p is None:
+                self.spots.append([x, 1, got[:, i].copy(), t])
+            else:
+                p[0] += (x - p[0]) / min(p[1] + 1, 10)
+                p[1] += 1
+                p[2] += got[:, i]
+        if self.start is None and hits > 1:
+            self.start = t
+
+    def choice(self, t):
+        """Position of the shape that flashed before."""
+        want = int(np.argmax(self.votes))
+        spots = [q for q in self.spots if q[1] > 2]
+        if self.votes[want] <= 0 or not spots:
+            return None
+        # the three fields appear at the same moment. Whatever came at another time is something bright in the background
+        group = max(([q for q in spots if abs(q[3] - p[3]) < 0.13] for p in spots), key=lambda g: (min(3, len(g)), sum(q[1] for q in g)))
+        group = sorted(group, key=lambda q: -q[1])[:3]
+        if len(group) > 1:
+            self.start = min(q[3] for q in group)
+        if len(group) == 3:
+            best = max(permutations(range(3)), key=lambda p: sum(q[2][i] / q[1] for q, i in zip(group, p)))
+            return group[best.index(want)][0]
+        if t - self.start < 0.5:
+            return None
+        # one of them was covered at first
+        fits = [q for q in (group if len(group) > 1 else []) + spots if int(np.argmax(q[2])) == want]
+        return fits[0][0] if fits else None
+
+
+GAMES = {NOTES: Notes, GIFTS: Gifts, ARROWS: Arrows, METEOR: Meteor, SHAPES: Shapes}

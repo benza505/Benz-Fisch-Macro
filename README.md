@@ -27,6 +27,7 @@ Python is not needed.
 - Finds the reel bar by its shape, so changed colours, glowing effects and slashes are no problem
 - 19 rods with a special reel bar or minigame can be selected, others are detected automatically
 - Plays the minigames of the Blackfairy Rod, Pinion's Aria, Oppressor and others
+- Dodges the attacks of bosses while reeling (Helios Sunray, The Olympian Devil), only tested with a recording so far
 - Random cast power, or speed mode for good PCs
 - **Scan view**: shows in the game what the macro sees
 - **Discord messages** (optional): rare catches, lost fish, problems and an hourly summary through your own webhook
@@ -60,6 +61,11 @@ The EXE is not signed (a certificate costs money) and is built with PyInstaller,
 scanners flag such programs in general. You do not have to trust the EXE: all of the source code is here, and you can run or
 build it yourself. Every release lists the SHA-256 of the files, so you can check that your download is unchanged.
 
+- **"Not commonly downloaded" or "Windows protected your PC"** is not a virus detection. Windows and browsers show it for new
+  programs without a paid signature that only few people have downloaded yet.
+- **A named threat** (for example something ending in `!ml`) is a guess by the scanner. Please open an issue with the name of the
+  scanner and the threat, so that it can be reported to the maker as a false alarm.
+
 ## Run or build it yourself
 
 With Python 3.11 on Windows:
@@ -82,6 +88,7 @@ python build.py
 | `vision.py` | image recognition: reel bar, SHAKE button, cast meter, slots |
 | `control.py` | when to hold and when to release while reeling |
 | `profiles.py`, `bands.py`, `games.py` | special rods and minigames |
+| `bosses.py` | attacks of bosses and how to dodge them |
 | `background.py` | background mode |
 | `discord.py`, `ocr.py` | Discord messages, text recognition |
 | `ui.py`, `scan.py` | interface, scan view |

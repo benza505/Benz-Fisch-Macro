@@ -1,7 +1,10 @@
 """Scan view: shows on top of the game where the macro looks and what it detects.
 
-The window is transparent, lets all clicks through and is missing from every screenshot. Otherwise the macro would
-read its own markings. If Windows cannot do that (before version 2004), the view stays off."""
+The window is see-through, lets all clicks pass and is missing in every screenshot. Otherwise the macro would read its
+own markings. If Windows cannot do that (before version 2004), the view stays off.
+As long as a window protected like this exists, NVIDIA refuses to record the screen. That is why the protection is
+only on
+while the markings are really visible."""
 import ctypes
 import time
 import tkinter as tk
@@ -68,6 +71,8 @@ class Overlay:
             t.deiconify()
             t.update_idletasks()
             self.works = self.protect()
+        self.guarded = True
+        self.free()
 
     def sized(self, scale):
         self.font = "Segoe UI", -round(15 * max(1.0, scale)), "bold"
@@ -81,12 +86,20 @@ class Overlay:
         got = wintypes.DWORD()
         return bool(u.GetWindowDisplayAffinity(h, ctypes.byref(got))) and got.value == HIDDEN
 
+    def free(self):
+        """Remove the protection so that other programs can record. Only when the window is parked away."""
+        if self.guarded:
+            self.guarded = False
+            self.u.SetWindowDisplayAffinity(self.u.GetParent(self.top.winfo_id()) or self.top.winfo_id(), 0)
+
     def hide(self):
         if self.shown:
             self.shown = False
             self.place = None
             self.c.delete("all")
             self.top.geometry(AWAY)
+            self.top.update_idletasks()
+        self.free()
 
     def close(self):
         self.top.destroy()
@@ -95,6 +108,10 @@ class Overlay:
         """win: game window (x, y, width, height); names: {area: name}; note: what the macro is doing right now."""
         x, y, w, h = win
         if not self.works:
+            return
+        if not self.guarded:                     # protect first, show next time: Windows needs a moment for it
+            self.guarded = True
+            self.works = self.protect()
             return
         if win != self.place:
             self.works = self.protect()

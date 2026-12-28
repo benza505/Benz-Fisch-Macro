@@ -38,6 +38,9 @@ class Controller:
         self.seen_t = 0.0
         self.frame = 1 / 60             # estimated time between game frames
         self.goals = []                 # what the bar should hit besides the fish (games.Goal)
+        self.threats = []               # what it should dodge (bosses.Threat)
+        self.pad = 0.0                  # the bar is really this much wider on each side than it is read
+        self.planner = None             # bosses.Planner, only while something is threatening
 
     def update(self, t, line, left, right):
         """left/right may be None (bar not readable in this frame)."""
@@ -57,6 +60,9 @@ class Controller:
         self.line.append((t, line))
         if left is None:
             if not self.bar or t - self.bar[-1][0] > 0.25:
+                must = next((g for g in self.goals if g.must and g.stay and g.when > t), None)
+                if must is not None and self.bar:
+                    return self._set(t, must.x > self.bar[-1][1])       # roughly towards where it has to be now
                 return self._set(t, line > 0.5)
             half = self.half
         else:
@@ -87,6 +93,9 @@ class Controller:
             vb += (self.accel if v_in else -self.accel) * dt
             now += dt
 
+        if self.threats and self.planner is not None and half < 0.49:
+            return self._set(t, self.planner.hold(end, line + 0.1 * vl, x, vb, half, self.accel, self.threats, self.goals, self.pad))
+
         # Look further ahead when the fish is fast; at the edge the middle of
         # the bar cannot get closer to the wall than half its width.
         target = line + vl * (latency + 0.03)
@@ -95,7 +104,7 @@ class Controller:
         off = self.HEDGE * half
         target += max(-off, min(off, 0.5 - target))
         lo, hi = half + 0.004, 1 - half - 0.004
-        goal = self._goal(t, line, x, half, latency) if self.goals else None
+        goal = self._goal(t, line, x, half, latency, vb) if self.goals else None
         if goal is not None:
             near = max(goal[0], min(goal[1], target))
             if near != target:
@@ -113,19 +122,24 @@ class Controller:
         want = self.FOLLOW * vl + (v if e > 0 else -v)
         return self._set(t, vb < want)
 
-    def _goal(self, t, line, x, half, latency):
+    def _goal(self, t, line, x, half, latency, vb):
         """Where the middle of the bar may be so that the next goal is inside as well: (from, to), otherwise None."""
         for g in self.goals:
             if g.when < t:
                 continue
-            room = max(0.3 * half, half - (0.035 if g.must else 0.02))
+            room = max(0.3 * half, half - (0.06 if g.stay else 0.035 if g.must else 0.02))
             a, b = max(g.x, line) - room, min(g.x, line) + room
             if a <= b:
                 return a, b                 # both fit
             if not g.must:
                 continue                    # the fish comes first
+            if g.stay:
+                return g.x - room, g.x + room   # go there at once and stay there
             way = max(0.0, abs(g.x - x) - room)
             need = 2 * (way / max(0.3, self.accel)) ** 0.5 + latency + 0.12
+            if g.brake and way:             # if it is still rolling the other way, it has to stop first
+                a, away = max(0.3, 0.85 * self.accel), max(0.0, -vb if g.x > x else vb)
+                need = away / a + 2 * ((way + away * away / (2 * a)) / a) ** 0.5 + latency + 0.2
             if g.when - t < need:
                 return g.x - room, g.x + room
             return None                     # still time for the fish

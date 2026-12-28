@@ -30,8 +30,9 @@ import new_release
 from control import Controller
 from paths import DATA, HERE, RES
 from version import VERSION
-from bands import BANDS
-from games import GAMES, METEOR
+from bands import BANDS, Watcher
+from bosses import Attacks, BossReader, Planner
+from games import GAMES, METEOR, SHAPES
 from profiles import AUTO, CHOICES, NOT_ALONE, OTHER, PROFILES, SOUL_ROD, Judgement, own_reader
 from rods import Rods
 from vision import (KNOWN, PLACES, TRACK_W, AnyReader, CastMeter, ChainReader, InnerReader, Keeper, RedReader, ReelReader, ShakeFinder, locate_any,
@@ -171,6 +172,8 @@ class Bot:
         self.mouse = Mouse()
         self.ctrl = Controller(cfg["latency"])
         self.profile = None      # rod whose template matched last
+        self.watcher = None      # looks for meteors if the rod is not detected
+        self.met = False         # has one come yet?
         self.framed = None       # last reel bar with a frame that was read: colours and width
         self.rods = Rods(DATA / "rods.json")
         self.shake = ShakeFinder()
@@ -198,6 +201,7 @@ class Bot:
         self.soul = None         # minigame of the Blackfairy Rod, only while reeling
         self.game = None         # minigames of other rods (games.py)
         self.calm = 0.0          # until then the fish marker may be covered for longer
+        self.soul_above = None   # learned: height of the knife above the bar
         self.soul_lag = 0.0      # learned: press this much later (+) or earlier
         self.soul_right = False  # if the game does not react to the space bar: right mouse button
         self.pressed = None      # (since when, right mouse button) while the button is down
@@ -683,6 +687,9 @@ class Bot:
                 if self.cfg.get("rod") != OTHER:
                     # do not grab another picture, otherwise every reeling starts later
                     rd = self.own_rod(spot, ((0, 0), full), [SOUL_ROD, *(n for n in BANDS if n not in NOT_ALONE)])
+                    if rd is None:               # this one is a little higher for some people
+                        spot = w / 2560, 0.8565 * h - 34 * w / 2560
+                        rd = self.own_rod(spot, ((0, 0), full), [SOUL_ROD])
             else:
                 rd = self.pick_reader(spot)
             if rd is None:
@@ -711,7 +718,7 @@ class Bot:
         """Rods with a template that are searched for."""
         chosen = self.cfg.get("rod")
         if chosen == OTHER:
-            return []
+            return [METEOR] * self.met           # the meteor gave the rod away
         # The selection is easily forgotten: the others get a turn too, but only afterwards
         return [chosen] * (chosen in PROFILES) + [n for n in PROFILES if n not in NOT_ALONE and n != chosen]
 
@@ -725,7 +732,7 @@ class Bot:
         """Reader of a rod with its own template, if it is visible at this spot."""
         chosen, names = self.cfg.get("rod"), names or self.own_names()
         # at the start everything is in the middle, that is quick
-        readers = [own_reader(*self.size, *spot, name, name not in (chosen, self.profile)) for name in names]
+        readers = [own_reader(*self.size, *spot, name, name not in (chosen, self.profile, METEOR if self.met else None)) for name in names]
         if not readers:
             return None
         if view is None:
@@ -746,7 +753,10 @@ class Bot:
         if self.cfg.get("rod") not in PROFILES:
             return False
         w, h = self.size
-        for spot in dict.fromkeys(((self.scale, self.place) if self.reader else (w / 2560, 0.8565 * h), (w / 2560, 0.8565 * h))):
+        spots = [(self.scale, self.place) if self.reader else (w / 2560, 0.8565 * h), (w / 2560, 0.8565 * h)]
+        if self.cfg["rod"] == SOUL_ROD:                  # said to be higher for some people; not lower, there it is still sliding in
+            spots.append((w / 2560, 0.8565 * h - 34 * w / 2560))
+        for spot in dict.fromkeys(spots):
             rd = self.own_rod(spot, names=[self.cfg["rod"]])
             if rd is None:
                 continue
@@ -765,6 +775,7 @@ class Bot:
 
     def use_own(self, rd):
         self.reader, self.styled, self.profile = rd, True, rd.name
+        self.met = self.met and rd.name == METEOR
         self.scale, self.place = rd.args[2:4]
 
     def pick_reader(self, spot):
@@ -913,6 +924,12 @@ class Bot:
         x, y, w, h = self.win
         self.mouse.move(x + w * 0.57, y + h * 0.28)
 
+    def clear_mouse(self):
+        """Mouse out of the way before a meteor comes: with its chain under the pointer the right click may not reach the
+        game."""
+        x, y, w, h = self.win
+        self.mouse.move(x + w * 0.8, y + h * 0.5)
+
     def rod_in_hand(self):
         """White frame around the slot of the rod?"""
         img = self.grab()
@@ -1045,9 +1062,23 @@ class Bot:
         self.kept = time.perf_counter()
         return ok
 
+    def meteor_ahead(self, t):
+        """Is a meteor coming although the Oppressor was not detected (other colours, "Other rod" selected)?"""
+        w = self.watcher
+        if w is None or w.args != self.reader.args:
+            w = self.watcher = Watcher(*self.reader.args, METEOR)
+        if self.strip is None:
+            return w.met
+        if w.watch(t, self.strip) and not self.met:
+            self.met = True                              # from the next fish on the shape is enough, the colours do not have to match
+        return w.met
+
     def play(self, t, r):
         """Minigame of the rod: what the bar should hit besides the fish."""
-        name = self.reader.name if self.reader.own else self.cfg.get("rod")
+        own = self.reader.own and not isinstance(self.reader, BossReader)
+        name, source = self.reader.name if own else self.cfg.get("rod"), self.reader
+        if not own and self.meteor_ahead(t):
+            name, source = METEOR, self.watcher
         if name not in GAMES:
             self.ctrl.goals = []
             return
@@ -1056,9 +1087,12 @@ class Bot:
             g = self.game = GAMES[name](*self.reader.args)
         if self.pressed and t - self.pressed[0] > 0.03:
             self.release()
-        self.ctrl.goals = goals = g.look(t, self.grab, self.reader, self.game_cost)
+        self.ctrl.goals = goals = g.look(t, self.grab, source, self.game_cost)
         self.game_cost += 0.1 * (time.perf_counter() - t - self.game_cost)
         if name == METEOR:
+            if g.spot is not None and not g.aside and not self.pressed:
+                g.aside = True
+                self.clear_mouse()
             if g.press(t, r):
                 self.mouse.strike(True, True)
                 self.pressed = t, True
@@ -1070,13 +1104,46 @@ class Bot:
                 shapes += [("line", x, self.place - 5 * d, x, self.place + d, scan.PINK), ("text", x + 8, self.place - 5 * d, q.name, scan.PINK)]
             self.marks.add("game", *shapes)
 
+    def dodge(self, t, r):
+        """Bosses: look for attacks and tell the controller where the bar must not be in a moment. Works for every rod."""
+        a, c = self.attacks, self.ctrl
+        if a is None or a.args != self.reader.args:
+            a = self.attacks = Attacks(*self.reader.args)
+        if r is not None:
+            self.fish_at = r.line * TRACK_W
+            if r.left is not None:
+                self.bar_at = r
+        c.pad = getattr(self.reader, "extra", 0) / TRACK_W
+        special = self.reader.own and not isinstance(self.reader, BossReader)
+        img = self.chain_strip() if special else self.strip
+        c.threats = a.look(t, img, self.fish_at, self.grab, self.dodge_cost, not special)
+        self.dodge_cost += 0.1 * (time.perf_counter() - t - self.dodge_cost)
+        for q in a.found:
+            self.dodges.append([q, None])
+        a.found = []
+        for d in self.dodges:                            # was the bar in the way?
+            if d[1] is None and t >= d[0].when and r is not None and r.left is not None:
+                d[1] = r.left * TRACK_W < d[0].b and r.right * TRACK_W > d[0].a
+        if isinstance(self.reader, BossReader):
+            self.reader.zones = a.zones(t)
+        elif a.devil and not self.reader.own and self.bar_at is not None:
+            # from now on the bar becomes colourful, see-through and changes its width: there is a special reader for that
+            self.reader = BossReader(*self.reader.args).begin(t, self.bar_at)
+            self.reader.clock = lambda: time.perf_counter()
+            self.styled = True
+        if self.marks.on and c.threats:
+            s, d, x0 = self.scale, 26 * self.scale, self.size[0] / 2 - TRACK_W / 2 * self.scale
+            self.marks.add("boss", *(m for q in c.threats for m in (
+                ("box", x0 + q.a * s, self.place - 4 * d, x0 + q.b * s, self.place + d, scan.RED),
+                ("text", x0 + q.a * s, self.place - 4.6 * d, q.name + " - dodge", scan.RED))))
+
     def judge(self):
         """Minigame of the Blackfairy Rod: press when the line is in the middle of the knife."""
         t, j = time.perf_counter(), self.soul
         if self.pressed and t - self.pressed[0] > 0.06:
             self.release()
         if j is None or j.args != self.reader.args:
-            j = self.soul = Judgement(*self.reader.args)
+            j = self.soul = Judgement(*self.reader.args, self.soul_above)
         if t > self.calm:
             self.reader.shaken(False)
         if j.path and t - j.seen > 0.3:                  # knife is gone
@@ -1087,15 +1154,19 @@ class Bot:
         j.looked = t
         there = j.read(t, self.grab(j.box))
         if there:
-            a, b, c, d = j.box
-            x = (a + c) / 2 + (j.path[-1][1] * 2 * j.args[2] if j.path else 0)
-            self.marks.add("soul", ("box", *j.box, scan.PINK), ("line", x, b, x, d, scan.PINK),
+            (a, _, c, _), k = j.box, 2 * j.args[2]
+            b, d = (j.args[3] - (j.found + s) * k for s in (30, -30))
+            x = (a + c) / 2 + (j.path[-1][1] * k if j.path else 0)
+            self.marks.add("soul", ("box", a, b, c, d, scan.PINK), ("line", x, b, x, d, scan.PINK),
                            ("text", a, b - 14, "Knife" + (": pressed" if j.hit else ""), scan.PINK))
         if not there or j.done is not None:
             return
         due = j.due()
         if due is None:
             return
+        if j.above is None:                              # the line moves as expected: it really is the knife
+            self.soul_above = j.found
+            j.aim(j.found)
         wait = due + self.soul_lag - self.cfg["latency"] - max(0.0, self.ctrl.frame - 1 / 60) - time.perf_counter()
         if wait > 0.025:
             return                                       # measure again more exactly later
@@ -1122,6 +1193,20 @@ class Bot:
             self.mouse.strike(False, self.pressed[1])
             self.pressed = None
 
+    def stuck(self, t, r, want):
+        """If the bar does not move right although the button is held, the press did not reach the game: press again."""
+        if not want or r.left is None or r.right > 0.97:
+            self.rest = None
+        elif self.rest is None or r.left > self.rest[1] + 0.012:
+            self.rest = t, r.left
+        elif r.left < self.rest[1] - 0.012:          # it is still braking
+            self.rest = (self.rest[0] if t - self.rest[0] > 0.6 else t), r.left
+        if self.rest and t - self.rest[0] > 0.45:
+            self.rest = None
+            self.mouse.hold(False)           # the game does not accept a press while the bar is stunned
+            time.sleep(0.02)
+            self.mouse.hold(True)
+
     def reel(self):
         """Steers while reel bar and fish are visible - without a time limit. True = there really was a reeling (not a
         false match of one frame)."""
@@ -1135,6 +1220,9 @@ class Bot:
         strips, kept, end = [], 0.0, "reel bar gone"
         reds = 0
         self.game, self.game_cost = None, 0.0
+        self.attacks, self.dodges, self.dodge_cost = None, [], 0.0
+        self.rest = None                     # (since when, where) the bar has been standing still although the button is held
+        self.fish_at, self.bar_at, c.planner = TRACK_W / 2, None, Planner()
         self.chains = ChainReader(*self.reader.args)
         fill = looked = checked = 0.0        # progress of the catch, when last checked
         tried = 0.0                          # when last looked for a rod with a template
@@ -1150,6 +1238,10 @@ class Bot:
                     self.judge()
                 else:
                     self.play(t, r)
+                try:
+                    self.dodge(time.perf_counter(), r)
+                except Exception:           # better to go on without dodging than not at all
+                    c.threats = []
                 if self.red is not None:
                     reds += 1
                 elif not self.reader.own:
@@ -1242,6 +1334,7 @@ class Bot:
                     out.append((t, self.strip.copy()))
                 want = c.update(t, r.line, r.left, r.right)
                 self.mouse.hold(want)
+                self.stuck(t, r, want)
                 self.mark_reel(r, want)
                 if t - said > 0.3:
                     said = t
@@ -1251,8 +1344,10 @@ class Bot:
         finally:
             self.mouse.hold(False)
             self.release()
-            self.chains = self.soul = self.game = None
-            c.goals = []
+            self.chains = self.soul = self.game = self.attacks = self.watcher = None
+            c.goals, c.threats = [], []
+            if self.dodges:
+                hit = [d for d in self.dodges if d[1] is not None]
             self.framed = getattr(self.reader, "known", None) or self.framed      # even if Alt+Tab comes in between
             good = total >= 3 and last - start > 1.5 and inside > 0.5 * total
             if good and out and inside < 0.85 * total:
@@ -1807,7 +1902,7 @@ class App:
         elif self.cfg["bg_on"]:
             self.note("The scan view only works in the normal window, not in background mode.")
         else:
-            self.say("Scan view on. You will see it once the macro is running.")
+            self.say("Scan view on. NVIDIA cannot record while it is visible.")
 
     def overlay(self):
         if self.scan is None:
@@ -1932,6 +2027,7 @@ def selftest(image, out):
     w = ui.Window("Self-test", RES / "Fish_Macro.ico")
     res["scan"] = scan.Overlay(w.root).works
     res["version"] = VERSION
+    res["boss"] = Attacks(1920, 1080, 1080 / 1377, 926).form.shape == (14, 39)
     res["gui"] = bool(w.board.pic(ui.icon, "gear", 20, ui.ACCENT).width())
     w.root.destroy()
     res["fish"] = len(discord.names()[0])

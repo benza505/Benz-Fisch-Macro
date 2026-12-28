@@ -30,19 +30,27 @@ INFO = """VSVersionInfo(
         VarFileInfo([VarStruct("Translation", [1033, 1200])])])
 """
 
+# the macro never uses video or AVIF, they only make the EXE bigger
+SPEC = """a = Analysis([{script!r}], pathex=[{src!r}], datas={datas!r}, hiddenimports={hidden!r},
+             excludes=["PIL._avif", "PIL.AvifImagePlugin", "yaml"])
+a.binaries = [b for b in a.binaries if "videoio_ffmpeg" not in b[0]]
+exe = EXE(PYZ(a.pure), a.scripts, a.binaries, a.datas, name={name!r}, icon={icon!r}, version={info!r},
+          console=False, upx=False)
+"""
+
 
 def main():
-    data = [x for f in ("Fish_Macro.ico", "shake.png", "digits.png", "fish.txt", "LICENSE", "ORIGIN.md")
-            for x in ("--add-data", "%s;." % (ME / f))] + ["--add-data", "%s;rod_images" % (ME / "rod_images")]
+    data = [(str(ME / f), ".") for f in ("Fish_Macro.ico", "shake.png", "digits.png", "fish.txt", "LICENSE", "ORIGIN.md")]
+    data += [(str(ME / "rod_images"), "rod_images")]
     work = Path(tempfile.mkdtemp(prefix="fisch-build-"))
     try:
         info = work / "info.txt"
         info.write_text(INFO.format(name=NAME, version=VERSION, v=", ".join(VERSION.split("."))), "utf-8")
-        subprocess.run([
-            sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onefile", "--noconsole", "--noupx",
-            "--log-level", "ERROR", "--name", NAME, "--icon", str(ME / "Fish_Macro.ico"), "--version-file", str(info),
-            "--distpath", str(work / "dist"), "--workpath", str(work / "build"), "--specpath", str(work),
-            *data, "--hidden-import", "PIL._tkinter_finder", str(ME / "macro.py")], check=True)
+        spec = work / "macro.spec"
+        spec.write_text(SPEC.format(script=str(ME / "macro.py"), src=str(ME), datas=data, hidden=["PIL._tkinter_finder"], name=NAME,
+                                    icon=str(ME / "Fish_Macro.ico"), info=str(info)), "utf-8")
+        subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--log-level", "ERROR",
+                        "--distpath", str(work / "dist"), "--workpath", str(work / "build"), str(spec)], check=True)
         exe = work / "dist" / (NAME + ".exe")
         out = ME / "release"
         out.mkdir(exist_ok=True)

@@ -282,23 +282,33 @@ class Judgement:
     """Minigame of the Blackfairy Rod ("Soul Judgement"): a knife appears in the middle of the screen and a line runs
     across it. When it is exactly in the middle, the space bar must be pressed. Pressing beside it holds the bar for a
     moment, not pressing at all does no harm."""
-    ABOVE = 162              # how far the knife is above the reel bar
+    REACH = 110, 330         # the knife can be this far above the bar. Measured: 162, but only in one video
     PADX, PADY = 6, 20       # how far it may be off
 
-    def __init__(self, w, h, scale, cy):
+    def __init__(self, w, h, scale, cy, above=None):
+        """above: height above the bar if it is already known. Otherwise the whole area is searched."""
         img = load_asset("rod_images/blackfairy_knife.png", cv2.IMREAD_UNCHANGED)
         self.knife, self.mask = img[..., :3], img[..., 3] > 200
         self.core = 62, 198, 6, 46                       # left, right, top, bottom: knife everywhere in here
-        k, (th, tw) = scale * 2, self.mask.shape
+        th, tw = self.mask.shape
         self.want = tw + 2 * self.PADX, th + 2 * self.PADY
-        mid = cy - self.ABOVE * k
-        self.box = (max(0, round(w / 2 - self.want[0] / 2 * k)), max(0, round(mid - self.want[1] / 2 * k)),
-                    min(w, round(w / 2 + self.want[0] / 2 * k)), min(h, round(mid + self.want[1] / 2 * k)))
+        a, b, c, d = self.core
+        self.small = cv2.resize(self.knife[c:d, a:b], None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
         self.rows = np.maximum(self.mask.sum(0), 1)
         self.wide = self.mask.sum(0) >= 12               # only columns that contain enough knife
         self.args = w, h, scale, cy
         self.score = self.looked = 0.0
+        self.aim(above)
         self.reset()
+
+    def aim(self, above):
+        w, h, scale, cy = self.args
+        k, self.above = scale * 2, above
+        low, high = (above, above) if above else self.REACH
+        self.tall = self.want[1] + round(high - low)
+        self.top = high + self.want[1] / 2               # top edge of the area above the bar
+        self.box = (max(0, round(w / 2 - self.want[0] / 2 * k)), max(0, round(cy - self.top * k)),
+                    min(w, round(w / 2 + self.want[0] / 2 * k)), min(h, round(cy + (self.tall - self.top) * k)))
 
     def reset(self):
         self.path = []           # (time, line) since the knife is there
@@ -309,14 +319,20 @@ class Judgement:
 
     def read(self, t, img):
         """True while the knife is visible. Remembers where the line is (0 = middle)."""
-        img = resize_to(img, *self.want)
+        img = resize_to(img, self.want[0], self.tall)
         a, b, c, d = self.core
+        y0 = 0
+        if self.above is None:                           # height still unknown: rough search first
+            r = cv2.matchTemplate(cv2.resize(img, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA), self.small, cv2.TM_CCOEFF_NORMED)
+            y0 = min(max(0, 2 * cv2.minMaxLoc(r)[3][1] - c - self.PADY), self.tall - self.want[1])
+            img = img[y0:y0 + self.want[1]]
         r = cv2.matchTemplate(img[c:d + 2 * self.PADY, a:b + 2 * self.PADX], self.knife[c:d, a:b], cv2.TM_CCOEFF_NORMED)
         _, self.score, _, (x, y) = cv2.minMaxLoc(r)
         if self.score < (0.72 if self.done is None else 0.6):        # after pressing there is a flash in front of it
             return False
         self.seen = t
         h, w = self.mask.shape
+        self.found = self.top - y0 - y - h / 2           # this is how far it really is above the bar
         diff = np.abs(img[y:y + h, x:x + w].astype(np.int16) - self.knife).max(2) * self.mask
         s = np.where(self.wide, np.minimum(diff, 90).sum(0) / self.rows, 0).astype(np.float32)
         s = cv2.blur(s[None], (7, 1))[0]
